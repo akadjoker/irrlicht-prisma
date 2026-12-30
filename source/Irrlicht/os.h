@@ -85,6 +85,10 @@ namespace os
 		//! get current time and date in calendar form
 		static ITimer::RealTimeDate getRealTimeAndDate();
 
+		//! makes getRealTime return this time, for runs which have to repeat
+		static void setManualRealTime(u32 time);
+		static void clearManualRealTime();
+
 		//! initializes the real timer
 		static void initTimer(bool usePerformanceTimer=true);
 
@@ -121,6 +125,8 @@ namespace os
 		static u32 StartRealTime;
 		static u32 LastVirtualTime;
 		static u32 StaticTime;
+		static bool ManualClock;
+		static u32 ManualTime;
 	};
 
 } // end namespace os

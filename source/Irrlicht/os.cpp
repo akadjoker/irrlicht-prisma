@@ -7,11 +7,7 @@
 #include "IrrCompileConfig.h"
 #include "irrMath.h"
 
-#if defined(_IRR_COMPILE_WITH_SDL_DEVICE_)
-	#include <SDL/SDL_endian.h>
-	#define bswap_16(X) SDL_Swap16(X)
-	#define bswap_32(X) SDL_Swap32(X)
-#elif defined(_IRR_WINDOWS_API_) && defined(_MSC_VER) && (_MSC_VER > 1298)
+#if defined(_IRR_WINDOWS_API_) && defined(_MSC_VER) && (_MSC_VER > 1298)
 	#include <stdlib.h>
 	#define bswap_16(X) _byteswap_ushort(X)
 	#define bswap_32(X) _byteswap_ulong(X)
@@ -101,6 +97,9 @@ namespace os
 
 	u32 Timer::getRealTime()
 	{
+		if (ManualClock)
+			return ManualTime;
+
 		if (HighPerformanceTimerSupport)
 		{
 #if !defined(_WIN32_WCE) && !defined (_IRR_XBOX_PLATFORM_)
@@ -157,6 +156,9 @@ namespace os
 
 	u32 Timer::getRealTime()
 	{
+		if (ManualClock)
+			return ManualTime;
+
 		timeval tv;
 		gettimeofday(&tv, 0);
 		return (u32)(tv.tv_sec * 1000) + (tv.tv_usec / 1000);
@@ -237,6 +239,19 @@ namespace os
 	u32 Timer::LastVirtualTime = 0;
 	u32 Timer::StartRealTime = 0;
 	u32 Timer::StaticTime = 0;
+	bool Timer::ManualClock = false;
+	u32 Timer::ManualTime = 0;
+
+	void Timer::setManualRealTime(u32 time)
+	{
+		ManualClock = true;
+		ManualTime = time;
+	}
+
+	void Timer::clearManualRealTime()
+	{
+		ManualClock = false;
+	}
 
 	//! Get real time and date in calendar form
 	ITimer::RealTimeDate Timer::getRealTimeAndDate()

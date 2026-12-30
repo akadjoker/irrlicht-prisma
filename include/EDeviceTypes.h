@@ -51,7 +51,10 @@ namespace irr
 		to your operating system. If this is unavailable then the X11, SDL and then console device
 		will be tried. This ensures that Irrlicht will run even if your platform is unsupported,
 		although it may not be able to render anything. */
-		EIDT_BEST
+		EIDT_BEST,
+
+		//! A device on zen_plataform, what EIDT_BEST gives
+		EIDT_ZEN
 	};
 
 } // end namespace irr

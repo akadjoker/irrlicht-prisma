@@ -10,17 +10,12 @@
 namespace irr
 {
 
-class CIrrDeviceLinux;
-
 //! The Operating system operator provides operation system specific methods and informations.
 class COSOperator : public IOSOperator
 {
 public:
 
 	// constructor
-#if defined(_IRR_COMPILE_WITH_X11_DEVICE_)
-	COSOperator(const core::stringc& osversion, CIrrDeviceLinux* device);
-#endif
  	COSOperator(const core::stringc& osversion);
 
 	//! returns the current operation system version as string.
@@ -47,10 +42,6 @@ public:
 private:
 
 	core::stringc OperatingSystem;
-
-#if defined(_IRR_COMPILE_WITH_X11_DEVICE_)
-    CIrrDeviceLinux * IrrDeviceLinux;
-#endif
 
 };
 

@@ -31,6 +31,39 @@ git submodule update --init
 git -C external/prisma submodule update --init
 ```
 
+## Build
+
+Needs CMake 3.21, a C++17 compiler, `glslangValidator`, the Vulkan and OpenGL headers and what
+zen_plataform needs for a window. mold is used when it is installed.
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build -j12
+ctest --test-dir build
+```
+
+`IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. The examples built so far are
+01, 05 and 06. They load `../../media`, so run them from their own folder:
+
+```sh
+cd examples/05.UserInterface
+../../build/bin/05.UserInterface
+```
+
+Environment variables read by the device:
+
+| Variable | Effect |
+|---|---|
+| `IRR_BACKEND` | `vulkan` (default) or `gl`; also answers the driver question of the examples |
+| `IRR_HEADLESS=1` | no window; the timer advances 1/60 s per frame |
+| `IRR_FRAMES=n` | `run()` returns false after n frames (1 when headless and not set) |
+| `IRR_SAVE=file.png` | writes the last frame |
+| `IRR_GPU_DEBUG=1` | validation layers and debug messages of the graphics API |
+
+```sh
+IRR_HEADLESS=1 IRR_FRAMES=60 IRR_SAVE=/path/shot.png ../../build/bin/05.UserInterface
+```
+
 ## Layout
 
 ```text

@@ -12,8 +12,15 @@
 
 #include "SoftwareDriver2_compile_config.h"
 #include "irrMath.h"
-#include "CSoftwareTexture2.h"
 #include "SMaterial.h"
+
+namespace irr
+{
+namespace video
+{
+	class CSoftwareTexture2;
+}
+}
 
 
 

@@ -52,6 +52,14 @@ namespace video
 		primitives. */
 		EDT_OPENGL,
 
+		//! prisma on Vulkan
+		/** EDT_OPENGL and the other drivers of earlier releases give this one too,
+		unless the environment variable IRR_BACKEND says otherwise. */
+		EDT_PRISMA_VULKAN,
+
+		//! prisma on OpenGL
+		EDT_PRISMA_OPENGL,
+
 		//! No driver, just for counting the elements
 		EDT_COUNT
 	};
