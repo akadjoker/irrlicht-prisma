@@ -56,6 +56,23 @@ public:
 
 	virtual void removeTexture(ITexture* texture);
 
+	virtual void drawVertexPrimitiveList(const void* vertices, u32 vertexCount,
+			const void* indexList, u32 primitiveCount,
+			E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType);
+
+	virtual void draw3DLine(const core::vector3df& start, const core::vector3df& end,
+			SColor color = SColor(255,255,255,255));
+
+	virtual void deleteAllDynamicLights();
+
+	virtual s32 addDynamicLight(const SLight& light);
+
+	virtual void turnLightOn(s32 lightIndex, bool turnOn);
+
+	virtual u32 getMaximalDynamicLightAmount() const;
+
+	virtual void setAmbientLight(const SColorf& color);
+
 	virtual void draw2DVertexPrimitiveList(const void* vertices, u32 vertexCount,
 			const void* indexList, u32 primitiveCount,
 			E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType);
@@ -117,9 +134,21 @@ protected:
 
 	virtual video::ITexture* createDeviceDependentTexture(IImage* surface, const io::path& name, void* mipmapData=0);
 
+	virtual SHWBufferLink* createHardwareBuffer(const scene::IMeshBuffer* mb);
+
+	virtual bool updateHardwareBuffer(SHWBufferLink* HWBuffer);
+
+	virtual void drawHardwareBuffer(SHWBufferLink* HWBuffer);
+
+	virtual void deleteHardwareBuffer(SHWBufferLink* HWBuffer);
+
 private:
 
-	//! uniform block of the shaders
+	static const u32 MaxLights = 8;
+	//! texture units the built in materials sample
+	static const u32 Units = 2;
+
+	//! uniform block of the 2d shaders
 	struct SDrawUniforms
 	{
 		f32 Transform[16];
@@ -127,13 +156,71 @@ private:
 		f32 Params[4];
 	};
 
+	//! uniform block Draw of irr3d.glsl
+	struct SUniforms3D
+	{
+		f32 Transform[16];
+		f32 ModelView[16];
+		f32 Normal[16];
+		f32 TextureRows[4][4];
+		f32 MaterialAmbient[4];
+		f32 MaterialDiffuse[4];
+		f32 MaterialEmissive[4];
+		f32 MaterialSpecular[4];
+		f32 GlobalAmbient[4];
+		f32 FogColor[4];
+		f32 Fog[4];
+		f32 Params[4];
+		s32 Mode[4];
+		s32 Blend[4];
+		f32 BumpLightPosition[2][4];
+		f32 BumpLightColor[2][4];
+		f32 BumpEye[4];
+	};
+
+	//! a light as the shader takes it, in eye space
+	struct SEyeLight
+	{
+		f32 Position[4];
+		f32 Ambient[4];
+		f32 Diffuse[4];
+		f32 Specular[4];
+		f32 Spot[4];
+		f32 Attenuation[4];
+	};
+
+	//! uniform block Lights
+	struct SLightUniforms
+	{
+		s32 Count[4];
+		SEyeLight Lights[MaxLights];
+	};
+
+	struct SRequestedLight
+	{
+		SLight Data;
+		s32 Slot;
+		bool Desired;
+	};
+
 	//! everything that is part of a pipeline; bytes, so that two keys compare
 	struct SPipelineKey
 	{
+		u8 Shader3D;
 		u8 VertexType;
 		u8 Topology;
 		u8 Blend;
+		u8 SrcBlend;
+		u8 DstBlend;
+		u8 BlendOp;
 		u8 ColorMask;
+		u8 DepthTest;
+		u8 DepthWrite;
+		u8 DepthFunc;
+		u8 Cull;
+		u8 Wireframe;
+		s8 BiasConstant;
+		s8 BiasSlope;
 
 		bool operator<(const SPipelineKey& other) const
 		{
@@ -147,15 +234,23 @@ private:
 
 	struct SCommand
 	{
+		SCommand() : Topology(prisma::Topology::Triangles), Is3D(false), Stride(0),
+			VertexOffset(0), UniformOffset(0), LightOffset(0), FirstIndex(0), IndexCount(0) {}
+
 		prisma::PipelineHandle Pipeline;
-		prisma::TextureHandle Texture;
-		prisma::SamplerHandle Sampler;
+		prisma::TextureHandle Textures[Units];
+		prisma::SamplerHandle Samplers[Units];
+		//! invalid for data recorded into the buffers of the frame
+		prisma::BufferHandle VertexBuffer;
+		prisma::BufferHandle IndexBuffer;
 		prisma::Viewport Viewport;
 		prisma::Rect Scissor;
 		prisma::Topology Topology;
+		bool Is3D;
 		u32 Stride;
 		u32 VertexOffset;
 		u32 UniformOffset;
+		u32 LightOffset;
 		u32 FirstIndex;
 		u32 IndexCount;
 	};
@@ -177,6 +272,19 @@ private:
 		EAS_COLOR_ONLY
 	};
 
+	struct SPrismaHWBuffer : public SHWBufferLink
+	{
+		SPrismaHWBuffer(const scene::IMeshBuffer* mb) : SHWBufferLink(mb),
+			VertexSize(0), IndexSize(0), RecordedSerial(0) {}
+
+		prisma::BufferHandle Vertices;
+		prisma::BufferHandle Indices;
+		u32 VertexSize;
+		u32 IndexSize;
+		//! the last pass which recorded a draw with these buffers
+		u32 RecordedSerial;
+	};
+
 	bool createResources();
 	void destroyBackBuffer();
 	bool ensureBackBuffer();
@@ -190,8 +298,34 @@ private:
 
 	void recordQuad(const S3DVertex* corners, const SState2D& state);
 
+	//! indices of a primitive list turned into a list or strip prisma draws, in IndexScratch
+	void convertIndices(u32 vertexCount, const void* indexList, u32 primitiveCount,
+		scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType, prisma::Topology& topology);
+
+	void setArea(SCommand& command, const core::rect<s32>* scissor) const;
+
+	//! adds the command; vertices and indices are copied unless it has buffers of its own
+	void submit(SCommand& command, const void* uniforms, u32 uniformSize,
+		const void* vertices, u32 vertexCount, const u32* indices, u32 indexCount);
+
+	//! pipeline, textures and uniforms of a 3d draw from the current material and transforms
+	bool prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX_TYPE vType,
+		prisma::Topology topology, bool points, bool sprites);
+
+	void draw3D(const void* vertices, u32 vertexCount, E_VERTEX_TYPE vType,
+		const u32* indices, u32 indexCount, prisma::Topology topology, bool points, bool sprites);
+
+	void assignLight(u32 lightIndex);
+	u32 recordLights();
+
+	bool uploadBuffer(SPrismaHWBuffer* buffer, prisma::BufferHandle& handle, u32& capacity,
+		prisma::BufferUsage usage, prisma::IndexFormat indexFormat,
+		scene::E_HARDWARE_MAPPING mapping, const void* data, u32 size);
+
 	prisma::PipelineHandle getPipeline(const SPipelineKey& key);
 	prisma::SamplerHandle getSampler(const CPrismaTexture* texture);
+	prisma::SamplerHandle getLayerSampler(u32 layer, const CPrismaTexture* texture);
+	prisma::SamplerHandle createSampler(const prisma::SamplerDesc& desc);
 	bool updateStream(prisma::BufferHandle& buffer, u32& capacity, prisma::BufferUsage usage, const void* data, u32 size);
 
 	static u8* append(core::array<u8>& array, u32 size, u32 alignment, u32& offset);
@@ -216,6 +350,8 @@ private:
 	u32 IndexCapacity;
 	u32 UniformCapacity;
 
+	prisma::ShaderHandle VertexShader3D;
+	prisma::ShaderHandle FragmentShader3D;
 	prisma::ShaderHandle VertexShader2D;
 	prisma::ShaderHandle FragmentShader2D;
 	prisma::ShaderHandle PresentVertexShader;
@@ -223,6 +359,22 @@ private:
 	prisma::PipelineHandle PresentPipeline;
 	core::map<SPipelineKey, prisma::PipelineHandle> Pipelines;
 	core::map<u32, prisma::SamplerHandle> Samplers;
+
+	core::array<SRequestedLight> RequestedLights;
+	SEyeLight HardwareLights[MaxLights];
+	bool LightUsed[MaxLights];
+	SColorf AmbientLight;
+	bool LightsChanged;
+	u32 LightsSerial;
+	u32 LightsOffset;
+
+	//! set by IRR_STATS: what a frame costs, logged when the driver goes
+	bool Stats;
+	u32 StatFrames;
+	u32 StatDraws;
+	u32 StatFlushes;
+	double StatBytes;
+	double StatStart;
 	prisma::TextureHandle White;
 
 	prisma::TextureHandle BackBuffer;

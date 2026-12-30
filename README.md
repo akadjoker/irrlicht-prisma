@@ -20,7 +20,9 @@ This is an altered version, not the original Irrlicht Engine. The first commit i
 
 ## Status
 
-Work in progress; `TODO.md` has the steps.
+Work in progress; `TODO.md` has the steps. The 2D and the fixed function 3D side work: every built-in
+material, lights, fog, hardware buffers. Render targets, stencil shadows, occlusion queries and the
+shaders of an application are not there yet.
 
 ## Source
 
@@ -42,8 +44,9 @@ cmake --build build -j12
 ctest --test-dir build
 ```
 
-`IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. The examples built so far are
-01, 05 and 06. They load `../../media`, so run them from their own folder:
+`IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. All examples but
+14 (Win32 only) are built; 08 (shadows), 10, 11 (shader parts), 13 and 26 lack what steps 5 and 6
+bring. `draw3d_gl` fails on flat shading, a fault in prisma listed in `TODO.md`. The examples load `../../media`, so run them from their own folder:
 
 ```sh
 cd examples/05.UserInterface
@@ -59,6 +62,7 @@ Environment variables read by the device:
 | `IRR_FRAMES=n` | `run()` returns false after n frames (1 when headless and not set) |
 | `IRR_SAVE=file.png` | writes the last frame |
 | `IRR_GPU_DEBUG=1` | validation layers and debug messages of the graphics API |
+| `IRR_STATS=1` | logs the average frame time, draws, flushes and uploaded bytes at exit |
 
 ```sh
 IRR_HEADLESS=1 IRR_FRAMES=60 IRR_SAVE=/path/shot.png ../../build/bin/05.UserInterface

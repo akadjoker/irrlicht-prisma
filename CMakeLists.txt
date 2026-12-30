@@ -23,6 +23,7 @@ set(PLATFORM_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(external/prisma/external/zen_plataform EXCLUDE_FROM_ALL)
 
 set(PRISMA_ROOT_DIR ${PROJECT_SOURCE_DIR}/external/prisma)
+set(PRISMA_SHADER_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/shaders)
 include(external/prisma/cmake/PrismaShaders.cmake)
 if(NOT PRISMA_SHADER_TOOLS)
   message(FATAL_ERROR "irrlicht needs glslangValidator and spirv-cross")
@@ -56,7 +57,7 @@ if(NOT MSVC)
   target_compile_options(irrlicht PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 endif()
 target_link_libraries(irrlicht PRIVATE prisma platform)
-prisma_shaders(irrlicht shaders/irr2d.vert shaders/irr2d.frag shaders/present.vert shaders/present.frag)
+prisma_shaders(irrlicht shaders/irr3d.vert shaders/irr3d.frag shaders/irr2d.vert shaders/irr2d.frag shaders/present.vert shaders/present.frag)
 
 # the headless OpenGL context prisma's tests use
 find_package(OpenGL COMPONENTS EGL)
