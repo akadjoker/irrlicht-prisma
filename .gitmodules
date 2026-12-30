@@ -1,0 +1,3 @@
+[submodule "external/prisma"]
+	path = external/prisma
+	url = https://github.com/akadjoker/prisma.git
