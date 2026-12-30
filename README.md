@@ -21,8 +21,8 @@ This is an altered version, not the original Irrlicht Engine. The first commit i
 ## Status
 
 Work in progress; `TODO.md` has the steps. The 2D and the fixed function 3D side work: every built-in
-material, lights, fog, hardware buffers. Render targets, stencil shadows, occlusion queries and the
-shaders of an application are not there yet.
+material, lights, fog, hardware buffers, render targets (also several at once), stencil shadows and
+occlusion queries. The shaders of an application are not there yet.
 
 ## Source
 
@@ -45,8 +45,10 @@ ctest --test-dir build
 ```
 
 `IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. All examples but
-14 (Win32 only) are built; 08 (shadows), 10, 11 (shader parts), 13 and 26 lack what steps 5 and 6
-bring. `draw3d_gl` fails on flat shading, a fault in prisma listed in `TODO.md`. The examples load `../../media`, so run them from their own folder:
+14 (Win32 only) are built; 10, 11 and 16 lack the shader parts, which step 6 brings. The tests draw
+headless and read pixels back: `draw2d`, `draw3d` and `targets` (render targets, stencil shadows,
+occlusion queries), each on Vulkan and OpenGL. `draw3d_gl` fails on flat shading, a fault in prisma
+listed in `TODO.md`. The examples load `../../media`, so run them from their own folder:
 
 ```sh
 cd examples/05.UserInterface

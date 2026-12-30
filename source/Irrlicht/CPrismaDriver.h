@@ -56,6 +56,39 @@ public:
 
 	virtual void removeTexture(ITexture* texture);
 
+	virtual ITexture* addRenderTargetTexture(const core::dimension2d<u32>& size,
+		const io::path& name = "rt", const ECOLOR_FORMAT format = ECF_UNKNOWN);
+
+	virtual bool setRenderTarget(video::E_RENDER_TARGET target, bool clearTarget=true,
+		bool clearZBuffer=true, SColor color=video::SColor(0,0,0,0));
+
+	virtual bool setRenderTarget(video::ITexture* texture, bool clearBackBuffer=true,
+		bool clearZBuffer=true, SColor color=video::SColor(0,0,0,0));
+
+	virtual bool setRenderTarget(const core::array<video::IRenderTarget>& texture,
+		bool clearBackBuffer=true, bool clearZBuffer=true, SColor color=video::SColor(0,0,0,0));
+
+	virtual const core::dimension2d<u32>& getCurrentRenderTargetSize() const;
+
+	virtual void drawStencilShadowVolume(const core::array<core::vector3df>& triangles,
+		bool zfail=true, u32 debugDataVisible=0);
+
+	virtual void drawStencilShadow(bool clearStencilBuffer=false,
+		video::SColor leftUpEdge = video::SColor(255,0,0,0),
+		video::SColor rightUpEdge = video::SColor(255,0,0,0),
+		video::SColor leftDownEdge = video::SColor(255,0,0,0),
+		video::SColor rightDownEdge = video::SColor(255,0,0,0));
+
+	virtual void addOcclusionQuery(scene::ISceneNode* node, const scene::IMesh* mesh=0);
+
+	virtual void removeOcclusionQuery(scene::ISceneNode* node);
+
+	virtual void runOcclusionQuery(scene::ISceneNode* node, bool visible=false);
+
+	virtual void updateOcclusionQuery(scene::ISceneNode* node, bool block=true);
+
+	virtual u32 getOcclusionQueryResult(scene::ISceneNode* node) const;
+
 	virtual void drawVertexPrimitiveList(const void* vertices, u32 vertexCount,
 			const void* indexList, u32 primitiveCount,
 			E_VERTEX_TYPE vType, scene::E_PRIMITIVE_TYPE pType, E_INDEX_TYPE iType);
@@ -120,8 +153,12 @@ public:
 	//! replays the recorded draws
 	void flush();
 
-	//! flush() when the pass being recorded samples the texture
-	void flushIfRecorded(const CPrismaTexture* texture);
+	//! flush() when the pass being recorded samples or draws into the texture
+	void syncTexture(const CPrismaTexture* texture);
+
+	//! depth and stencil of the render targets, one per size as with the OpenGL driver
+	prisma::TextureHandle grabDepthBuffer(const core::dimension2d<u32>& size);
+	void dropDepthBuffer(prisma::TextureHandle handle);
 
 	void releaseTexture(CPrismaTexture* texture);
 
@@ -145,15 +182,49 @@ protected:
 private:
 
 	static const u32 MaxLights = 8;
+	static const u32 MaxTargets = 4;
 	//! texture units the built in materials sample
 	static const u32 Units = 2;
 
-	//! uniform block of the 2d shaders
+	//! uniform block of the 2d shaders and of the shadow shaders
 	struct SDrawUniforms
 	{
 		f32 Transform[16];
-		//! alpha source, alpha test, point size, unused
+		//! 2d: alpha source, alpha test, point size, unused. Shadow: the colour
 		f32 Params[4];
+	};
+
+	enum E_SHADER
+	{
+		ES_2D = 0,
+		ES_3D,
+		ES_SHADOW
+	};
+
+	enum E_STENCIL_MODE
+	{
+		ESM_NONE = 0,
+		ESM_ZPASS,
+		ESM_ZFAIL,
+		ESM_SHADOW_KEEP,
+		ESM_SHADOW_ZERO
+	};
+
+	struct SDepthBuffer
+	{
+		core::dimension2d<u32> Size;
+		prisma::TextureHandle Handle;
+		u32 Users;
+		//! never drawn to, so it has to be cleared
+		bool Fresh;
+	};
+
+	//! one run of an occlusion query whose result was not read yet
+	struct SQueryRun
+	{
+		prisma::QueryHandle Handle;
+		//! the pass which recorded it
+		u32 Serial;
 	};
 
 	//! uniform block Draw of irr3d.glsl
@@ -206,7 +277,7 @@ private:
 	//! everything that is part of a pipeline; bytes, so that two keys compare
 	struct SPipelineKey
 	{
-		u8 Shader3D;
+		u8 Shader;
 		u8 VertexType;
 		u8 Topology;
 		u8 Blend;
@@ -219,6 +290,12 @@ private:
 		u8 DepthFunc;
 		u8 Cull;
 		u8 Wireframe;
+		u8 Stencil;
+		u8 DepthClamp;
+		//! of the render target; Flipped turns the front face round
+		u8 ColorFormat[MaxTargets];
+		u8 ColorCount;
+		u8 Flipped;
 		s8 BiasConstant;
 		s8 BiasSlope;
 
@@ -247,6 +324,8 @@ private:
 		prisma::Rect Scissor;
 		prisma::Topology Topology;
 		bool Is3D;
+		//! the run of an occlusion query this draw counts for
+		prisma::QueryHandle Query;
 		u32 Stride;
 		u32 VertexOffset;
 		u32 UniformOffset;
@@ -291,6 +370,15 @@ private:
 	void ensureFrame();
 
 	const CPrismaTexture* ownTexture(const video::ITexture* texture) const;
+	bool isTarget(const CPrismaTexture* texture) const;
+	//! the formats and the orientation of the current render target
+	void setTargetKey(SPipelineKey& key) const;
+	//! turns a transform upside down when a render target is drawn to
+	void flipForTarget(f32* transform) const;
+	//! binds the textures, or the back buffer for an empty array
+	bool bindTargets(const core::array<CPrismaTexture*>& targets, bool clearColor, bool clearDepth, SColor color);
+	void releaseTargets();
+	void destroyRuns(core::array<SQueryRun>& runs, u32 count);
 
 	//! records one draw, vertices are copied
 	void record(const void* vertices, u32 vertexCount, E_VERTEX_TYPE vType,
@@ -334,6 +422,17 @@ private:
 	core::stringw Name;
 	prisma::Driver* Prisma;
 
+	//! empty while the back buffer is drawn to
+	core::array<CPrismaTexture*> Targets;
+	core::dimension2d<u32> TargetSize;
+	core::array<SDepthBuffer> DepthBuffers;
+
+	//! indexed by SOccQuery::UID - 1
+	core::array< core::array<SQueryRun> > Queries;
+	core::array<u32> FreeQueries;
+	prisma::QueryHandle CurrentQuery;
+	bool QueryDrawn;
+
 	core::matrix4 Matrices[ETS_COUNT];
 	SMaterial Material;
 
@@ -354,6 +453,8 @@ private:
 	prisma::ShaderHandle FragmentShader3D;
 	prisma::ShaderHandle VertexShader2D;
 	prisma::ShaderHandle FragmentShader2D;
+	prisma::ShaderHandle ShadowVertexShader;
+	prisma::ShaderHandle ShadowFragmentShader;
 	prisma::ShaderHandle PresentVertexShader;
 	prisma::ShaderHandle PresentFragmentShader;
 	prisma::PipelineHandle PresentPipeline;

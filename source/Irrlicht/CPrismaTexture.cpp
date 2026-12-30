@@ -35,7 +35,8 @@ namespace
 
 CPrismaTexture::CPrismaTexture(IImage* origImage, const io::path& name, void* mipmapData, CPrismaDriver* driver)
 	: ITexture(name), RecordedSerial(0), ColorFormat(ECF_A8R8G8B8), Driver(driver), Image(0), MipImage(0),
-	MipLevelCount(1), MipLevelStored(0), HasMipMaps(true), AutomaticMipmapUpdate(false), ReadOnlyLock(false)
+	MipLevelCount(1), MipLevelStored(0), HasMipMaps(true), AutomaticMipmapUpdate(false), ReadOnlyLock(false),
+	IsRenderTarget(false)
 {
 	#ifdef _DEBUG
 	setDebugName("CPrismaTexture");
@@ -76,8 +77,29 @@ CPrismaTexture::CPrismaTexture(IImage* origImage, const io::path& name, void* mi
 }
 
 
+CPrismaTexture::CPrismaTexture(const core::dimension2d<u32>& size, const io::path& name,
+		ECOLOR_FORMAT format, CPrismaDriver* driver)
+	: ITexture(name), RecordedSerial(0), ImageSize(size), TextureSize(size), ColorFormat(format), Driver(driver),
+	Image(0), MipImage(0), MipLevelCount(1), MipLevelStored(0), HasMipMaps(false), AutomaticMipmapUpdate(false),
+	ReadOnlyLock(false), IsRenderTarget(true)
+{
+	#ifdef _DEBUG
+	setDebugName("CPrismaTexture");
+	#endif
+
+	if (ECF_UNKNOWN == ColorFormat)
+		ColorFormat = getBestColorFormat(Driver->getColorFormat());
+
+	createHandle();
+	if (Handle.valid())
+		DepthBuffer = Driver->grabDepthBuffer(TextureSize);
+}
+
+
 CPrismaTexture::~CPrismaTexture()
 {
+	if (DepthBuffer.valid())
+		Driver->dropDepthBuffer(DepthBuffer);
 	if (Handle.valid())
 		Driver->releaseTexture(this);
 	if (Image)
@@ -131,6 +153,12 @@ ECOLOR_FORMAT CPrismaTexture::getBestColorFormat(ECOLOR_FORMAT format)
 }
 
 
+prisma::TextureFormat CPrismaTexture::getFormat() const
+{
+	return toPrismaFormat(ColorFormat);
+}
+
+
 core::dimension2d<u32> CPrismaTexture::getLevelSize(u32 level) const
 {
 	return core::dimension2d<u32>(core::max_(TextureSize.Width >> level, 1u),
@@ -150,6 +178,8 @@ void CPrismaTexture::createHandle()
 	desc.width = TextureSize.Width;
 	desc.height = TextureSize.Height;
 	desc.mipLevels = MipLevelCount;
+	if (IsRenderTarget)
+		desc.usage = prisma::kTextureRenderTarget | prisma::kTextureSampled;
 	Handle = Driver->getPrisma()->createTexture(desc);
 	if (!Handle.valid())
 		os::Printer::log("Could not create texture", ELL_ERROR);
@@ -185,7 +215,7 @@ void CPrismaTexture::uploadTexture(bool newTexture, void* mipmapData, u32 level)
 	if (!image || !Handle.valid() || level >= MipLevelCount)
 		return;
 
-	Driver->flushIfRecorded(this);
+	Driver->syncTexture(this);
 
 	if (!level && newTexture)
 		AutomaticMipmapUpdate = HasMipMaps && !mipmapData;
@@ -210,6 +240,21 @@ void* CPrismaTexture::lock(E_TEXTURE_LOCK_MODE mode, u32 mipmapLevel)
 	if (!ReadOnlyLock && mipmapLevel)
 		AutomaticMipmapUpdate = false;
 
+	// the contents of a render target are on the GPU
+	if (IsRenderTarget)
+	{
+		if (toPrismaFormat(ColorFormat) != prisma::TextureFormat::RGBA8 || !Handle.valid())
+		{
+			os::Printer::log("Cannot lock a floating point render target", ELL_WARNING);
+			return 0;
+		}
+		if (!Image)
+			Image = Driver->createImage(ColorFormat, TextureSize);
+		if (mode != ETLM_WRITE_ONLY)
+			readRenderTarget();
+		return Image->lock();
+	}
+
 	if (!mipmapLevel)
 		return Image ? Image->lock() : 0;
 
@@ -227,7 +272,7 @@ void* CPrismaTexture::lock(E_TEXTURE_LOCK_MODE mode, u32 mipmapLevel)
 		prisma::Rect rect;
 		rect.width = size.Width;
 		rect.height = size.Height;
-		Driver->flushIfRecorded(this);
+		Driver->syncTexture(this);
 		if (Driver->getPrisma()->readPixels(source, rect, pixels))
 		{
 			for (u32 i=0; i<size.Width*size.Height; ++i)
@@ -239,6 +284,33 @@ void* CPrismaTexture::lock(E_TEXTURE_LOCK_MODE mode, u32 mipmapLevel)
 		MipImage->unlock();
 	}
 	return MipImage->lock();
+}
+
+
+//! reads the drawn pixels of a render target into Image
+void CPrismaTexture::readRenderTarget()
+{
+	Driver->syncTexture(this);
+
+	const u32 pixels = TextureSize.Width * TextureSize.Height;
+	core::array<u32> data;
+	data.set_used(pixels);
+	prisma::RenderTarget source;
+	source.texture = Handle;
+	prisma::Rect rect;
+	rect.width = TextureSize.Width;
+	rect.height = TextureSize.Height;
+	if (!Driver->getPrisma()->readPixels(source, rect, data.pointer()))
+		return;
+
+	// RGBA bytes to ARGB words
+	for (u32 i=0; i<pixels; ++i)
+	{
+		const u32 c = data[i];
+		data[i] = (c & 0xff00ff00) | ((c >> 16) & 0xff) | ((c & 0xff) << 16);
+	}
+	CColorConverter::convert_viaFormat(data.const_pointer(), ECF_A8R8G8B8, pixels, Image->lock(), ColorFormat);
+	Image->unlock();
 }
 
 
@@ -297,6 +369,8 @@ u32 CPrismaTexture::getPitch() const
 {
 	if (Image)
 		return Image->getPitch();
+	if (IsRenderTarget)
+		return TextureSize.Width * IImage::getBitsPerPixelFromFormat(ColorFormat) / 8;
 	return 0;
 }
 
@@ -314,7 +388,7 @@ void CPrismaTexture::regenerateMipMapLevels(void* mipmapData)
 	if (MipLevelCount < 2)
 		return;
 
-	Driver->flushIfRecorded(this);
+	Driver->syncTexture(this);
 
 	const u32 bpp = Image->getBytesPerPixel();
 	const u8* source = static_cast<const u8*>(mipmapData);

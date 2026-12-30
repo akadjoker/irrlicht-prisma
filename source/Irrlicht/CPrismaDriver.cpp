@@ -10,6 +10,8 @@
 #include "CColorConverter.h"
 #include "os.h"
 #include "IMaterialRenderer.h"
+#include "IMesh.h"
+#include "ISceneNode.h"
 #include "platform.h"
 #include "prisma/rhi/ShaderBlob.h"
 
@@ -17,6 +19,8 @@
 #include "irr3d.frag.h"
 #include "irr2d.vert.h"
 #include "irr2d.frag.h"
+#include "shadow.vert.h"
+#include "shadow.frag.h"
 #include "present.vert.h"
 #include "present.frag.h"
 
@@ -157,7 +161,8 @@ namespace
 		ESF_FLAT = 32,
 		ESF_POINT_SPRITE = 64,
 		ESF_NO_TEXCOORDS = 128,
-		ESF_ATTENUATE_POINTS = 256
+		ESF_ATTENUATE_POINTS = 256,
+		ESF_FLIP_SPRITE = 512
 	};
 
 	prisma::BlendFactor toBlendFactor(E_BLEND_FACTOR factor)
@@ -240,7 +245,7 @@ namespace
 
 CPrismaDriver::CPrismaDriver(const SIrrlichtCreationParameters& params, io::IFileSystem* io,
 		const core::dimension2d<u32>& screenSize)
-	: CNullDriver(io, screenSize), Params(params), Prisma(0),
+	: CNullDriver(io, screenSize), Params(params), Prisma(0), QueryDrawn(false),
 	VertexCapacity(0), IndexCapacity(0), UniformCapacity(0),
 	PendingClearColor(true), PendingClearDepth(true), PendingClearStencil(true),
 	ClearColor(255,0,0,0), FrameOpen(false), PassSerial(1), FrameCount(0),
@@ -255,6 +260,7 @@ CPrismaDriver::CPrismaDriver(const SIrrlichtCreationParameters& params, io::IFil
 		LightUsed[i] = false;
 
 	DriverAttributes->setAttribute("MaxLights", (s32)MaxLights);
+	DriverAttributes->setAttribute("MaxMultipleRenderTargets", (s32)MaxTargets);
 
 	// one per E_MATERIAL_TYPE, in its order
 	for (u32 i=0; i<=EMT_ONETEXTURE_BLEND; ++i)
@@ -273,7 +279,11 @@ CPrismaDriver::~CPrismaDriver()
 {
 	Commands.clear();
 	if (Prisma)
+	{
+		removeAllOcclusionQueries();
 		removeAllHardwareBuffers();
+	}
+	releaseTargets();
 	deleteAllTextures();
 
 	if (!Prisma)
@@ -303,8 +313,8 @@ CPrismaDriver::~CPrismaDriver()
 	if (PresentPipeline.valid())
 		Prisma->destroy(PresentPipeline);
 	const prisma::ShaderHandle shaders[] = { VertexShader3D, FragmentShader3D, VertexShader2D,
-		FragmentShader2D, PresentVertexShader, PresentFragmentShader };
-	for (u32 i=0; i<6; ++i)
+		FragmentShader2D, ShadowVertexShader, ShadowFragmentShader, PresentVertexShader, PresentFragmentShader };
+	for (u32 i=0; i<8; ++i)
 		if (shaders[i].valid())
 			Prisma->destroy(shaders[i]);
 	const prisma::BufferHandle buffers[] = { VertexBuffer, IndexBuffer, UniformBuffer };
@@ -350,9 +360,12 @@ bool CPrismaDriver::createResources()
 		return false;
 	VertexShader2D = Prisma->createShader(prisma::shaderDesc(irr2d_vert, caps));
 	FragmentShader2D = Prisma->createShader(prisma::shaderDesc(irr2d_frag, caps));
+	ShadowVertexShader = Prisma->createShader(prisma::shaderDesc(shadow_vert, caps));
+	ShadowFragmentShader = Prisma->createShader(prisma::shaderDesc(shadow_frag, caps));
 	PresentVertexShader = Prisma->createShader(prisma::shaderDesc(present_vert, caps));
 	PresentFragmentShader = Prisma->createShader(prisma::shaderDesc(present_frag, caps));
 	if (!VertexShader2D.valid() || !FragmentShader2D.valid() ||
+			!ShadowVertexShader.valid() || !ShadowFragmentShader.valid() ||
 			!PresentVertexShader.valid() || !PresentFragmentShader.valid())
 		return false;
 
@@ -440,9 +453,9 @@ bool CPrismaDriver::beginScene(bool backBuffer, bool zBuffer, SColor color,
 
 bool CPrismaDriver::endScene()
 {
-	CNullDriver::endScene();
-
 	flush();
+	// reads the occlusion queries and drops unused hardware buffers
+	CNullDriver::endScene();
 	ensureFrame();
 	if (ensureBackBuffer())
 	{
@@ -514,7 +527,7 @@ void CPrismaDriver::flush()
 		return;
 
 	ensureFrame();
-	bool ready = ensureBackBuffer();
+	bool ready = Targets.size() || ensureBackBuffer();
 	if (ready && Commands.size())
 		ready = (!Vertices.size() || updateStream(VertexBuffer, VertexCapacity, prisma::BufferUsage::Vertex, Vertices.const_pointer(), Vertices.size())) &&
 			(!Indices.size() || updateStream(IndexBuffer, IndexCapacity, prisma::BufferUsage::Index, Indices.const_pointer(), Indices.size())) &&
@@ -523,20 +536,46 @@ void CPrismaDriver::flush()
 	if (ready)
 	{
 		prisma::RenderPassDesc pass;
-		pass.colorCount = 1;
-		pass.colors[0].texture = BackBuffer;
-		pass.depth.texture = DepthBuffer;
+		bool freshDepth = false;
+		if (Targets.size())
+		{
+			pass.colorCount = Targets.size();
+			for (u32 i=0; i<Targets.size(); ++i)
+				pass.colors[i].texture = Targets[i]->getHandle();
+			pass.depth.texture = Targets[0]->getDepthBuffer();
+			for (u32 i=0; i<DepthBuffers.size(); ++i)
+				if (DepthBuffers[i].Handle == pass.depth.texture)
+				{
+					freshDepth = DepthBuffers[i].Fresh;
+					DepthBuffers[i].Fresh = false;
+				}
+		}
+		else
+		{
+			pass.colorCount = 1;
+			pass.colors[0].texture = BackBuffer;
+			pass.depth.texture = DepthBuffer;
+		}
 		pass.colorLoad = PendingClearColor ? prisma::LoadOp::Clear : prisma::LoadOp::Load;
-		pass.depthLoad = PendingClearDepth ? prisma::LoadOp::Clear : prisma::LoadOp::Load;
-		pass.stencilLoad = PendingClearStencil ? prisma::LoadOp::Clear : prisma::LoadOp::Load;
+		pass.depthLoad = (PendingClearDepth || freshDepth) ? prisma::LoadOp::Clear : prisma::LoadOp::Load;
+		pass.stencilLoad = (PendingClearStencil || freshDepth) ? prisma::LoadOp::Clear : prisma::LoadOp::Load;
 		pass.clearColor[0] = ClearColor.getRed() / 255.f;
 		pass.clearColor[1] = ClearColor.getGreen() / 255.f;
 		pass.clearColor[2] = ClearColor.getBlue() / 255.f;
 		pass.clearColor[3] = ClearColor.getAlpha() / 255.f;
 		Prisma->beginRenderPass(pass);
+		prisma::QueryHandle query;
 		for (u32 i=0; i<Commands.size(); ++i)
 		{
 			const SCommand& command = Commands[i];
+			if (!(command.Query == query))
+			{
+				if (query.valid())
+					Prisma->endQuery(query);
+				query = command.Query;
+				if (query.valid())
+					Prisma->beginQuery(query);
+			}
 			Prisma->setViewport(command.Viewport);
 			Prisma->setScissor(command.Scissor);
 			Prisma->bindPipeline(command.Pipeline);
@@ -550,6 +589,8 @@ void CPrismaDriver::flush()
 				Prisma->bindTexture(unit, command.Textures[unit], command.Samplers[unit]);
 			Prisma->drawIndexed(command.IndexCount, command.FirstIndex);
 		}
+		if (query.valid())
+			Prisma->endQuery(query);
 		StatDraws += Commands.size();
 		++StatFlushes;
 		Prisma->endRenderPass();
@@ -564,16 +605,18 @@ void CPrismaDriver::flush()
 }
 
 
-void CPrismaDriver::flushIfRecorded(const CPrismaTexture* texture)
+void CPrismaDriver::syncTexture(const CPrismaTexture* texture)
 {
-	if (texture->RecordedSerial == PassSerial && Commands.size())
+	// a target may also have nothing but a clear to do
+	if (isTarget(texture) || (texture->RecordedSerial == PassSerial && Commands.size()))
 		flush();
 }
 
 
 void CPrismaDriver::releaseTexture(CPrismaTexture* texture)
 {
-	flushIfRecorded(texture);
+	if (texture->RecordedSerial == PassSerial && Commands.size())
+		flush();
 	Prisma->destroy(texture->getHandle());
 }
 
@@ -604,8 +647,8 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 		return node->getValue();
 
 	prisma::PipelineDesc desc;
-	desc.vertexShader = key.Shader3D ? VertexShader3D : VertexShader2D;
-	desc.fragmentShader = key.Shader3D ? FragmentShader3D : FragmentShader2D;
+	desc.vertexShader = key.Shader == ES_3D ? VertexShader3D : (key.Shader == ES_2D ? VertexShader2D : ShadowVertexShader);
+	desc.fragmentShader = key.Shader == ES_3D ? FragmentShader3D : (key.Shader == ES_2D ? FragmentShader2D : ShadowFragmentShader);
 	desc.topology = (prisma::Topology)key.Topology;
 
 	// the three vertex types begin like S3DVertex
@@ -636,27 +679,32 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 		{ 2, prisma::VertexFormat::UByte4Norm, 24 },
 		{ 3, prisma::VertexFormat::Float2, 28 }
 	};
-	const SAttribute* attributes = key.Shader3D ? attributes3D : attributes2D;
-	desc.attributeCount = key.Shader3D ? 7 : 3;
+	const SAttribute* attributes = key.Shader == ES_3D ? attributes3D : attributes2D;
+	// a shadow volume is positions alone
+	desc.attributeCount = key.Shader == ES_3D ? 7 : (key.Shader == ES_2D ? 3 : 1);
 	for (u32 i=0; i<desc.attributeCount; ++i)
 	{
 		desc.attributes[i].location = attributes[i].Location;
 		desc.attributes[i].format = attributes[i].Format;
 		desc.attributes[i].offset = attributes[i].Offset;
 	}
-	desc.vertexBuffers[0].stride = getVertexPitchFromType(vType);
+	desc.vertexBuffers[0].stride = key.Shader == ES_SHADOW ? sizeof(core::vector3df) : getVertexPitchFromType(vType);
 	desc.vertexBufferCount = 1;
 
 	desc.targets.window = false;
-	desc.targets.colors[0] = prisma::TextureFormat::RGBA8;
-	desc.targets.colorCount = 1;
+	desc.targets.colorCount = key.ColorCount;
+	for (u32 i=0; i<key.ColorCount; ++i)
+		desc.targets.colors[i] = (prisma::TextureFormat)key.ColorFormat[i];
 	desc.targets.depth = prisma::TextureFormat::Depth24Stencil8;
 
 	desc.uniformBlocks[0] = { "Draw", 0 };
 	desc.uniformBlockCount = 1;
-	desc.textures[0] = { key.Shader3D ? "uTexture0" : "uTexture", 0 };
-	desc.textureCount = 1;
-	if (key.Shader3D)
+	if (key.Shader != ES_SHADOW)
+	{
+		desc.textures[0] = { key.Shader == ES_3D ? "uTexture0" : "uTexture", 0 };
+		desc.textureCount = 1;
+	}
+	if (key.Shader == ES_3D)
 	{
 		desc.uniformBlocks[1] = { "Lights", 1 };
 		desc.uniformBlockCount = 2;
@@ -669,7 +717,31 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 	desc.depthCompare = toCompareOp(key.DepthFunc);
 	desc.cullMode = (prisma::CullMode)key.Cull;
 	// glFrontFace(GL_CW)
-	desc.frontFace = prisma::FrontFace::Clockwise;
+	desc.frontFace = key.Flipped ? prisma::FrontFace::CounterClockwise : prisma::FrontFace::Clockwise;
+	desc.depthClamp = key.DepthClamp != 0;
+	if (key.Stencil != ESM_NONE)
+	{
+		desc.stencilTest = true;
+		prisma::StencilFace& front = desc.stencilFront;
+		prisma::StencilFace& back = desc.stencilBack;
+		switch (key.Stencil)
+		{
+		case ESM_ZPASS:
+			front.passOp = prisma::StencilOp::IncrementWrap;
+			back.passOp = prisma::StencilOp::DecrementWrap;
+			break;
+		case ESM_ZFAIL:
+			front.depthFailOp = prisma::StencilOp::DecrementWrap;
+			back.depthFailOp = prisma::StencilOp::IncrementWrap;
+			break;
+		default:
+			// where the reference 0 differs from the buffer
+			front.compare = prisma::CompareOp::NotEqual;
+			front.passOp = key.Stencil == ESM_SHADOW_ZERO ? prisma::StencilOp::Zero : prisma::StencilOp::Keep;
+			back = front;
+			break;
+		}
+	}
 	desc.blend = key.Blend != 0;
 	desc.srcColor = desc.srcAlpha = toBlendFactor((E_BLEND_FACTOR)key.SrcBlend);
 	desc.dstColor = desc.dstAlpha = toBlendFactor((E_BLEND_FACTOR)key.DstBlend);
@@ -761,6 +833,9 @@ void CPrismaDriver::record(const void* vertices, u32 vertexCount, E_VERTEX_TYPE 
 	if (!size.Width || !size.Height)
 		return;
 
+	if (state.Texture && isTarget(state.Texture))
+		return;
+
 	const bool textureAlpha = state.TextureAlpha && state.Texture;
 	E_ALPHA_SOURCE source = EAS_MODULATE_BOTH;
 	if (state.Texture && textureAlpha != state.ColorAlpha)
@@ -769,6 +844,7 @@ void CPrismaDriver::record(const void* vertices, u32 vertexCount, E_VERTEX_TYPE 
 
 	SPipelineKey key;
 	memset(&key, 0, sizeof(key));
+	setTargetKey(key);
 	key.VertexType = (u8)vType;
 	key.Topology = (u8)topology;
 	key.Blend = blend ? 1 : 0;
@@ -786,6 +862,7 @@ void CPrismaDriver::record(const void* vertices, u32 vertexCount, E_VERTEX_TYPE 
 	shift.setTranslation(core::vector3df(0.375f, 0.375f, 0.f));
 	const core::matrix4 transform = projection * shift;
 	memcpy(uniforms.Transform, transform.pointer(), sizeof(uniforms.Transform));
+	flipForTarget(uniforms.Transform);
 	uniforms.Params[0] = (f32)source;
 	uniforms.Params[1] = blend ? 1.f : 0.f;
 	uniforms.Params[2] = core::max_(1.f, OverrideMaterial2DEnabled ? OverrideMaterial2D.Thickness : 1.f);
@@ -822,6 +899,13 @@ void CPrismaDriver::setArea(SCommand& command, const core::rect<s32>* scissor) c
 		command.Scissor.width = (u32)core::max_(0, scissor->getWidth());
 		command.Scissor.height = (u32)core::max_(0, scissor->getHeight());
 	}
+
+	if (Targets.size())
+	{
+		// prisma counts rows from the other end than the upside down picture
+		command.Viewport.y = (f32)size.Height - command.Viewport.y - command.Viewport.height;
+		command.Scissor.y = (s32)size.Height - command.Scissor.y - (s32)command.Scissor.height;
+	}
 }
 
 
@@ -835,6 +919,9 @@ void CPrismaDriver::submit(SCommand& command, const void* uniforms, u32 uniformS
 		command.UniformOffset = last->UniformOffset;
 	else
 		memcpy(append(Uniforms, uniformSize, alignment, command.UniformOffset), uniforms, uniformSize);
+
+	command.Query = CurrentQuery;
+	QueryDrawn |= CurrentQuery.valid();
 
 	// a command with buffers of its own comes complete
 	if (!vertices)
@@ -854,7 +941,7 @@ void CPrismaDriver::submit(SCommand& command, const void* uniforms, u32 uniformS
 		last->Pipeline == command.Pipeline && last->Textures[0] == command.Textures[0] &&
 		last->Samplers[0] == command.Samplers[0] && last->Textures[1] == command.Textures[1] &&
 		last->Samplers[1] == command.Samplers[1] && last->UniformOffset == command.UniformOffset &&
-		last->LightOffset == command.LightOffset &&
+		last->LightOffset == command.LightOffset && last->Query == command.Query &&
 		sameViewport(last->Viewport, command.Viewport) && sameRect(last->Scissor, command.Scissor) &&
 		(command.VertexOffset - last->VertexOffset) % command.Stride == 0;
 	const u32 base = merge ? (command.VertexOffset - last->VertexOffset) / command.Stride : 0;
@@ -1180,7 +1267,14 @@ bool CPrismaDriver::queryFeature(E_VIDEO_DRIVER_FEATURE feature) const
 	case EVDF_BLEND_OPERATIONS:
 	case EVDF_POLYGON_OFFSET:
 	case EVDF_VERTEX_BUFFER_OBJECT:
+	case EVDF_RENDER_TO_TARGET:
+	case EVDF_FRAMEBUFFER_OBJECT:
+	case EVDF_MULTIPLE_RENDER_TARGETS:
 		return true;
+	case EVDF_STENCIL_BUFFER:
+		return Params.Stencilbuffer;
+	case EVDF_OCCLUSION_QUERY:
+		return Prisma->caps().occlusionQueries;
 	default:
 		return false;
 	}
@@ -1232,6 +1326,464 @@ void CPrismaDriver::setViewPort(const core::rect<s32>& area)
 video::ITexture* CPrismaDriver::createDeviceDependentTexture(IImage* surface, const io::path& name, void* mipmapData)
 {
 	return new CPrismaTexture(surface, name, mipmapData, this);
+}
+
+
+bool CPrismaDriver::isTarget(const CPrismaTexture* texture) const
+{
+	for (u32 i=0; i<Targets.size(); ++i)
+		if (Targets[i] == texture)
+			return true;
+	return false;
+}
+
+
+void CPrismaDriver::setTargetKey(SPipelineKey& key) const
+{
+	if (!Targets.size())
+	{
+		key.ColorCount = 1;
+		key.ColorFormat[0] = (u8)prisma::TextureFormat::RGBA8;
+		return;
+	}
+	key.Flipped = 1;
+	key.ColorCount = (u8)Targets.size();
+	for (u32 i=0; i<Targets.size(); ++i)
+		key.ColorFormat[i] = (u8)Targets[i]->getFormat();
+}
+
+
+void CPrismaDriver::flipForTarget(f32* transform) const
+{
+	if (Targets.size())
+		for (u32 i=1; i<16; i+=4)
+			transform[i] = -transform[i];
+}
+
+
+const core::dimension2d<u32>& CPrismaDriver::getCurrentRenderTargetSize() const
+{
+	return Targets.size() ? TargetSize : ScreenSize;
+}
+
+
+prisma::TextureHandle CPrismaDriver::grabDepthBuffer(const core::dimension2d<u32>& size)
+{
+	for (u32 i=0; i<DepthBuffers.size(); ++i)
+		if (DepthBuffers[i].Size == size)
+		{
+			++DepthBuffers[i].Users;
+			return DepthBuffers[i].Handle;
+		}
+
+	prisma::TextureDesc desc;
+	desc.format = prisma::TextureFormat::Depth24Stencil8;
+	desc.width = size.Width;
+	desc.height = size.Height;
+	desc.usage = prisma::kTextureRenderTarget;
+	desc.debugName = "target depth buffer";
+	SDepthBuffer depth;
+	depth.Size = size;
+	depth.Handle = Prisma->createTexture(desc);
+	depth.Users = 1;
+	depth.Fresh = true;
+	if (depth.Handle.valid())
+		DepthBuffers.push_back(depth);
+	return depth.Handle;
+}
+
+
+void CPrismaDriver::dropDepthBuffer(prisma::TextureHandle handle)
+{
+	for (u32 i=0; i<DepthBuffers.size(); ++i)
+		if (DepthBuffers[i].Handle == handle)
+		{
+			// no pass is recorded with it: a current target is held by the driver
+			if (!--DepthBuffers[i].Users)
+			{
+				Prisma->destroy(handle);
+				DepthBuffers.erase(i);
+			}
+			return;
+		}
+}
+
+
+ITexture* CPrismaDriver::addRenderTargetTexture(const core::dimension2d<u32>& size,
+		const io::path& name, const ECOLOR_FORMAT format)
+{
+	const u32 maxSize = Prisma->caps().maxTextureSize;
+	if (!size.Width || !size.Height || size.Width > maxSize || size.Height > maxSize)
+	{
+		os::Printer::log("Invalid size of render target texture", ELL_ERROR);
+		return 0;
+	}
+
+	CPrismaTexture* texture = new CPrismaTexture(size, name, format, this);
+	if (!texture->getHandle().valid() || !texture->getDepthBuffer().valid())
+	{
+		texture->drop();
+		return 0;
+	}
+	addTexture(texture);
+	texture->drop();
+	return texture;
+}
+
+
+//! the targets are held, so that removing a texture which is drawn to is safe
+void CPrismaDriver::releaseTargets()
+{
+	core::array<CPrismaTexture*> old = Targets;
+	Targets.clear();
+	for (u32 i=0; i<old.size(); ++i)
+		old[i]->drop();
+}
+
+
+bool CPrismaDriver::bindTargets(const core::array<CPrismaTexture*>& targets, bool clearColor,
+		bool clearDepth, SColor color)
+{
+	bool change = targets.size() != Targets.size();
+	for (u32 i=0; !change && i<targets.size(); ++i)
+		change = targets[i] != Targets[i];
+
+	// what is recorded belongs before the change or the clear
+	if (change || ((clearColor || clearDepth) && Commands.size()))
+		flush();
+
+	if (change)
+	{
+		for (u32 i=0; i<targets.size(); ++i)
+			targets[i]->grab();
+		releaseTargets();
+		Targets = targets;
+		TargetSize = Targets.size() ? Targets[0]->getSize() : core::dimension2d<u32>(0,0);
+		const core::dimension2d<u32>& size = getCurrentRenderTargetSize();
+		ViewPort = core::rect<s32>(0, 0, size.Width, size.Height);
+		PendingClearColor = PendingClearDepth = PendingClearStencil = false;
+	}
+
+	if (clearColor)
+	{
+		PendingClearColor = true;
+		ClearColor = color;
+	}
+	if (clearDepth)
+		PendingClearDepth = true;
+	return true;
+}
+
+
+bool CPrismaDriver::setRenderTarget(video::E_RENDER_TARGET target, bool clearTarget,
+		bool clearZBuffer, SColor color)
+{
+	if (target == ERT_RENDER_TEXTURE)
+	{
+		os::Printer::log("For render textures call setRenderTarget with the actual texture as first parameter.", ELL_ERROR);
+		return false;
+	}
+	if (target == ERT_MULTI_RENDER_TEXTURES)
+	{
+		os::Printer::log("For multiple render textures call setRenderTarget with the texture array as first parameter.", ELL_ERROR);
+		return false;
+	}
+	// no stereo or auxiliary buffers: the frame buffer stays usable
+	if (target != ERT_FRAME_BUFFER)
+	{
+		bindTargets(core::array<CPrismaTexture*>(), false, false, color);
+		return false;
+	}
+	return bindTargets(core::array<CPrismaTexture*>(), clearTarget, clearZBuffer, color);
+}
+
+
+bool CPrismaDriver::setRenderTarget(video::ITexture* texture, bool clearBackBuffer,
+		bool clearZBuffer, SColor color)
+{
+	core::array<CPrismaTexture*> targets;
+	if (texture)
+	{
+		if (texture->getDriverType() != getDriverType())
+		{
+			os::Printer::log("Fatal Error: Tried to set a texture not owned by this driver.", ELL_ERROR);
+			return false;
+		}
+		if (!texture->isRenderTarget())
+		{
+			os::Printer::log("Tried to set a texture which is no render target.", ELL_ERROR);
+			return false;
+		}
+		targets.push_back(static_cast<CPrismaTexture*>(texture));
+	}
+	return bindTargets(targets, clearBackBuffer, clearZBuffer, color);
+}
+
+
+//! the colour mask and blend settings of the targets are not used, see queryFeature
+bool CPrismaDriver::setRenderTarget(const core::array<video::IRenderTarget>& targets,
+		bool clearBackBuffer, bool clearZBuffer, SColor color)
+{
+	if (!targets.size())
+		return setRenderTarget((ITexture*)0, clearBackBuffer, clearZBuffer, color);
+	if (targets.size() == 1 && targets[0].TargetType != ERT_RENDER_TEXTURE)
+		return setRenderTarget(targets[0].TargetType, clearBackBuffer, clearZBuffer, color);
+
+	core::array<CPrismaTexture*> textures;
+	for (u32 i=0; i<targets.size() && i<MaxTargets; ++i)
+	{
+		video::ITexture* texture = targets[i].TargetType == ERT_RENDER_TEXTURE ? targets[i].RenderTexture : 0;
+		if (!texture)
+		{
+			os::Printer::log("Missing render texture for MRT.", ELL_WARNING);
+			break;
+		}
+		if (texture->getDriverType() != getDriverType() || !texture->isRenderTarget())
+		{
+			os::Printer::log("Tried to set a non render target as render target.", ELL_WARNING);
+			break;
+		}
+		if (textures.size() && texture->getSize() != textures[0]->getSize())
+		{
+			os::Printer::log("Render target texture has wrong size.", ELL_WARNING);
+			break;
+		}
+		textures.push_back(static_cast<CPrismaTexture*>(texture));
+	}
+	if (!textures.size())
+	{
+		os::Printer::log("No valid MRTs.", ELL_ERROR);
+		return false;
+	}
+	return bindTargets(textures, clearBackBuffer, clearZBuffer, color);
+}
+
+
+void CPrismaDriver::drawStencilShadowVolume(const core::array<core::vector3df>& triangles, bool zfail,
+		u32 debugDataVisible)
+{
+	const u32 count = triangles.size();
+	if (!count || !queryFeature(EVDF_STENCIL_BUFFER))
+		return;
+
+	const bool visible = (debugDataVisible & (scene::EDS_SKELETON|scene::EDS_MESH_WIRE_OVERLAY)) != 0;
+
+	SPipelineKey key;
+	memset(&key, 0, sizeof(key));
+	setTargetKey(key);
+	key.Shader = ES_SHADOW;
+	key.Topology = (u8)prisma::Topology::Triangles;
+	key.DepthTest = 1;
+	key.DepthFunc = ECFN_LESS;
+	key.DepthClamp = Prisma->caps().depthClamp ? 1 : 0;
+	key.Wireframe = (debugDataVisible & scene::EDS_MESH_WIRE_OVERLAY) && Prisma->caps().wireframe;
+	// for debugging the volume itself is shown
+	if (visible)
+		key.ColorMask = prisma::kColorAll;
+	else
+		key.Stencil = zfail ? ESM_ZFAIL : ESM_ZPASS;
+
+	SDrawUniforms uniforms;
+	const core::matrix4 transform = Matrices[ETS_PROJECTION] * Matrices[ETS_VIEW] * Matrices[ETS_WORLD];
+	memcpy(uniforms.Transform, transform.pointer(), sizeof(uniforms.Transform));
+	flipForTarget(uniforms.Transform);
+	for (u32 i=0; i<4; ++i)
+		uniforms.Params[i] = 1.f;
+
+	IndexScratch.set_used(count);
+	for (u32 i=0; i<count; ++i)
+		IndexScratch[i] = i;
+
+	SCommand command;
+	command.Pipeline = getPipeline(key);
+	command.Textures[0] = White;
+	command.Samplers[0] = getSampler(0);
+	command.Stride = sizeof(core::vector3df);
+	setArea(command, 0);
+	submit(command, &uniforms, sizeof(uniforms), triangles.const_pointer(), count,
+		IndexScratch.const_pointer(), count);
+}
+
+
+//! a rectangle over the view port where the stencil buffer is not zero. It is flat shaded,
+//! so the colour of the last corner fills it. Zeroing the stencil where it draws stands for
+//! the clear of the OpenGL driver, which a render pass cannot do halfway
+void CPrismaDriver::drawStencilShadow(bool clearStencilBuffer, video::SColor leftUpEdge,
+		video::SColor rightUpEdge, video::SColor leftDownEdge, video::SColor rightDownEdge)
+{
+	if (!queryFeature(EVDF_STENCIL_BUFFER))
+		return;
+
+	SPipelineKey key;
+	memset(&key, 0, sizeof(key));
+	setTargetKey(key);
+	key.Shader = ES_SHADOW;
+	key.Topology = (u8)prisma::Topology::Triangles;
+	key.Blend = 1;
+	key.SrcBlend = EBF_SRC_ALPHA;
+	key.DstBlend = EBF_ONE_MINUS_SRC_ALPHA;
+	key.BlendOp = EBO_ADD;
+	key.ColorMask = prisma::kColorAll;
+	key.Stencil = clearStencilBuffer ? ESM_SHADOW_ZERO : ESM_SHADOW_KEEP;
+
+	SDrawUniforms uniforms;
+	const core::matrix4 identity;
+	memcpy(uniforms.Transform, identity.pointer(), sizeof(uniforms.Transform));
+	const SColorf color(rightDownEdge);
+	uniforms.Params[0] = color.r;
+	uniforms.Params[1] = color.g;
+	uniforms.Params[2] = color.b;
+	uniforms.Params[3] = color.a;
+
+	static const core::vector3df corners[4] =
+	{
+		core::vector3df(-1.f,-1.f,0.f), core::vector3df(-1.f,1.f,0.f),
+		core::vector3df(1.f,1.f,0.f), core::vector3df(1.f,-1.f,0.f)
+	};
+	static const u32 indices[6] = { 0, 1, 2, 0, 2, 3 };
+
+	SCommand command;
+	command.Pipeline = getPipeline(key);
+	command.Textures[0] = White;
+	command.Samplers[0] = getSampler(0);
+	command.Stride = sizeof(core::vector3df);
+	setArea(command, 0);
+	submit(command, &uniforms, sizeof(uniforms), corners, 4, indices, 6);
+}
+
+
+void CPrismaDriver::addOcclusionQuery(scene::ISceneNode* node, const scene::IMesh* mesh)
+{
+	if (!queryFeature(EVDF_OCCLUSION_QUERY))
+		return;
+
+	CNullDriver::addOcclusionQuery(node, mesh);
+	const s32 index = OcclusionQueries.linear_search(SOccQuery(node));
+	if (index == -1 || OcclusionQueries[index].UID)
+		return;
+
+	if (FreeQueries.size())
+	{
+		OcclusionQueries[index].UID = FreeQueries.getLast();
+		FreeQueries.erase(FreeQueries.size()-1);
+	}
+	else
+	{
+		Queries.push_back(core::array<SQueryRun>());
+		OcclusionQueries[index].UID = Queries.size();
+	}
+}
+
+
+//! destroys the oldest count runs
+void CPrismaDriver::destroyRuns(core::array<SQueryRun>& runs, u32 count)
+{
+	for (u32 i=0; i<count; ++i)
+	{
+		// recorded draws still name it
+		if (runs[i].Serial == PassSerial && Commands.size())
+			flush();
+		Prisma->destroy(runs[i].Handle);
+	}
+	if (count)
+		runs.erase(0, count);
+}
+
+
+void CPrismaDriver::removeOcclusionQuery(scene::ISceneNode* node)
+{
+	const s32 index = OcclusionQueries.linear_search(SOccQuery(node));
+	if (index == -1)
+		return;
+
+	const u32 id = OcclusionQueries[index].UID;
+	if (id)
+	{
+		destroyRuns(Queries[id-1], Queries[id-1].size());
+		FreeQueries.push_back(id);
+	}
+	CNullDriver::removeOcclusionQuery(node);
+}
+
+
+//! every run has a prisma query of its own, so that a result is known to be of its run
+void CPrismaDriver::runOcclusionQuery(scene::ISceneNode* node, bool visible)
+{
+	if (!node)
+		return;
+
+	const s32 index = OcclusionQueries.linear_search(SOccQuery(node));
+	if (index == -1 || !OcclusionQueries[index].UID)
+		return;
+
+	// a buffer that changed is uploaded now: a flush between the draws would split the query
+	const scene::IMesh* mesh = OcclusionQueries[index].Mesh;
+	for (u32 i=0; i<mesh->getMeshBufferCount(); ++i)
+	{
+		core::map<const scene::IMeshBuffer*, SHWBufferLink*>::Node* link = HWBufferMap.find(mesh->getMeshBuffer(i));
+		if (link)
+			updateHardwareBuffer(link->getValue());
+	}
+
+	CurrentQuery = Prisma->createQuery(Prisma->caps().sampleQueries ?
+		prisma::QueryType::Samples : prisma::QueryType::Occlusion);
+	if (!CurrentQuery.valid())
+		return;
+	QueryDrawn = false;
+	CNullDriver::runOcclusionQuery(node, visible);
+
+	core::array<SQueryRun>& runs = Queries[OcclusionQueries[index].UID-1];
+	if (QueryDrawn)
+	{
+		SQueryRun run;
+		run.Handle = CurrentQuery;
+		run.Serial = PassSerial;
+		runs.push_back(run);
+		// results nobody asks for are not kept for ever
+		if (runs.size() > 4)
+			destroyRuns(runs, runs.size() - 4);
+	}
+	else
+	{
+		// nothing to draw, so nothing is seen
+		Prisma->destroy(CurrentQuery);
+		destroyRuns(runs, runs.size());
+		OcclusionQueries[index].Result = 0;
+	}
+	CurrentQuery = prisma::QueryHandle();
+}
+
+
+void CPrismaDriver::updateOcclusionQuery(scene::ISceneNode* node, bool block)
+{
+	const s32 index = OcclusionQueries.linear_search(SOccQuery(node));
+	// not yet started
+	if (index == -1 || OcclusionQueries[index].Run == u32(~0) || !OcclusionQueries[index].UID)
+		return;
+
+	core::array<SQueryRun>& runs = Queries[OcclusionQueries[index].UID-1];
+	for (s32 i=(s32)runs.size()-1; i>=0; --i)
+	{
+		if (block && runs[i].Serial == PassSerial && Commands.size())
+			flush();
+		u64 result = 0;
+		if (Prisma->queryResult(runs[i].Handle, &result, block))
+		{
+			OcclusionQueries[index].Result = (u32)core::min_(result, (u64)0xfffffffe);
+			destroyRuns(runs, (u32)i+1);
+			return;
+		}
+		// blocking asks for the last run only
+		if (block)
+			return;
+	}
+}
+
+
+u32 CPrismaDriver::getOcclusionQueryResult(scene::ISceneNode* node) const
+{
+	const s32 index = OcclusionQueries.linear_search(SOccQuery(node));
+	return index != -1 ? OcclusionQueries[index].Result : ~0;
 }
 
 
@@ -1289,7 +1841,8 @@ void CPrismaDriver::OnResize(const core::dimension2d<u32>& size)
 	if (Commands.size())
 		flush();
 	CNullDriver::OnResize(size);
-	ViewPort = core::rect<s32>(0, 0, size.Width, size.Height);
+	if (!Targets.size())
+		ViewPort = core::rect<s32>(0, 0, size.Width, size.Height);
 }
 
 
@@ -1342,7 +1895,8 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 
 	SPipelineKey key;
 	memset(&key, 0, sizeof(key));
-	key.Shader3D = 1;
+	setTargetKey(key);
+	key.Shader = ES_3D;
 	key.VertexType = (u8)vType;
 	key.Topology = (u8)topology;
 	key.SrcBlend = EBF_SRC_ALPHA;
@@ -1422,6 +1976,7 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 	core::matrix4 inverse;
 	const core::matrix4 normal = modelView.getInverse(inverse) ? inverse.getTransposed() : modelView;
 	memcpy(uniforms.Transform, transform.pointer(), sizeof(uniforms.Transform));
+	flipForTarget(uniforms.Transform);
 	memcpy(uniforms.ModelView, modelView.pointer(), sizeof(uniforms.ModelView));
 	memcpy(uniforms.Normal, normal.pointer(), sizeof(uniforms.Normal));
 
@@ -1469,7 +2024,7 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 	if (points)
 		flags |= ESF_NO_TEXCOORDS | ESF_ATTENUATE_POINTS;
 	if (sprites)
-		flags |= ESF_POINT_SPRITE;
+		flags |= ESF_POINT_SPRITE | (Targets.size() ? ESF_FLIP_SPRITE : 0);
 
 	command.Is3D = true;
 	command.Topology = topology;
@@ -1479,6 +2034,8 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 	for (u32 unit=0; unit<Units; ++unit)
 	{
 		const CPrismaTexture* texture = ownTexture(Material.getTexture(unit));
+		if (texture && isTarget(texture))
+			texture = 0;
 		command.Textures[unit] = texture ? texture->getHandle() : White;
 		command.Samplers[unit] = getLayerSampler(unit, texture);
 		if (texture)

@@ -4,7 +4,7 @@
 - [x] 2. Device on zen_plataform: window, events, cursor, timer; headless mode that saves a PNG
 - [x] 3. prisma driver, 2D: images, text, rectangles, lines; example 05 (GUI) and 06
 - [x] 4. prisma driver, 3D: mesh buffers, every built-in material, lights, fog; examples 01, 02, 04, 07, 12
-- [ ] 5. Render targets, stencil shadows, occlusion queries; examples 08, 13, 26
+- [x] 5. Render targets, stencil shadows, occlusion queries; examples 08, 13, 26
 - [ ] 6. Shaders of the application; examples 10, 11, 16
 - [x] 7. Remove the old devices and drivers
 - [ ] 8. Same pictures on Vulkan and OpenGL for every example
@@ -33,6 +33,16 @@ The paths below are under `external/prisma`.
   (`SMaterial::GouraudShading` false).
 - `libprisma/include/prisma/rhi/Types.h` (`PipelineDesc`), all backends: a `wireframe` flag only, no
   point polygon mode, so `SMaterial::PointCloud` draws filled triangles.
+- `libprisma/src/prisma/rhi/vulkan/VulkanDriver.cpp:4451` and `gl/GLDriver.cpp:3654`, all
+  backends: `readPixels` takes RGBA8 textures only, so a floating point render target cannot be
+  read. Expected: the texels in the format of the texture. Happens: `ITexture::lock` returns 0 for
+  `ECF_R16F` to `ECF_A32B32G32R32F` targets. Case: `addRenderTargetTexture` with `ECF_A32B32G32R32F`,
+  then `lock`.
+- `libprisma/include/prisma/rhi/Driver.h` (`queryResult`), Vulkan `VulkanDriver.cpp:2794` and OpenGL
+  `GLDriver.cpp:2667`: a query begun again before its result was read gives no way to tell which
+  run a result is of, and after the newest one was read an older one comes back (read in the
+  code, not run). Irrlicht wants the result of the last run, so the driver makes one prisma query
+  per run.
 
 ## Missing in zen_plataform
 
@@ -48,3 +58,14 @@ The paths below are under `external/prisma`.
 - Texture layers 2 and 3: no built-in material samples them; they are for the shaders of step 6.
 - `EBO_MIN_ALPHA`, `EBO_MAX_ALPHA` and the `_FACTOR` operations are plain minimum and maximum.
 - Material renderers added by the application draw as `EMT_SOLID` until step 6.
+- The colour mask and blend settings of `IRenderTarget`: every target of an MRT takes those of the
+  material (`EVDF_MRT_BLEND`, `EVDF_MRT_COLOR_MASK` and `EVDF_MRT_BLEND_FUNC` are false). The
+  frame buffer cannot be one of several targets.
+- Only textures of `addRenderTargetTexture` can be a render target.
+
+## Render targets
+
+- A target is drawn upside down in clip space, so its texture has the top row first like an image.
+- Targets of one size share a depth and stencil buffer, as in the OpenGL driver. It always has a
+  stencil, which the one of the OpenGL driver lacks, so shadows also work in a target.
+- Changing from the frame buffer right after `beginScene` costs a pass which only clears it.

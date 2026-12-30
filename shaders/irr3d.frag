@@ -16,7 +16,11 @@ layout(location = 9) in vec3 vEyeVector;
 layout(set = 1, binding = 0) uniform sampler2D uTexture0;
 layout(set = 1, binding = 1) uniform sampler2D uTexture1;
 
+// the fixed pipeline writes its colour to every target
 layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oColor1;
+layout(location = 2) out vec4 oColor2;
+layout(location = 3) out vec4 oColor3;
 
 //! the texture units of the OpenGL material renderers
 vec4 combine(int type, vec4 primary, vec2 coord0, vec2 coord1)
@@ -103,7 +107,7 @@ void main()
     vec2 coord0 = vTexCoord0;
     vec2 coord1 = vTexCoord1;
     if ((flags & FLAG_POINT_SPRITE) != 0)
-        coord0 = coord1 = gl_PointCoord;
+        coord0 = coord1 = (flags & FLAG_FLIP_SPRITE) != 0 ? vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y) : gl_PointCoord;
 
     vec4 color;
     if (type >= NORMAL_MAP_SOLID && type <= PARALLAX_MAP_VERTEX_ALPHA)
@@ -124,5 +128,5 @@ void main()
     // glAlphaFunc(GL_GREATER)
     if (uParams.y >= 0.0 && color.a <= uParams.y)
         discard;
-    oColor = color;
+    oColor = oColor1 = oColor2 = oColor3 = color;
 }

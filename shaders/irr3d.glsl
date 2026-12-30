@@ -32,6 +32,7 @@ const int FLAG_FLAT = 32;
 const int FLAG_POINT_SPRITE = 64;
 const int FLAG_NO_TEXCOORDS = 128;
 const int FLAG_ATTENUATE_POINTS = 256;
+const int FLAG_FLIP_SPRITE = 512;
 
 layout(set = 0, binding = 0, std140) uniform Draw
 {
