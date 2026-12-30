@@ -1,4 +1,4 @@
-foreach(test draw2d draw3d targets)
+foreach(test draw2d draw3d targets shaders)
   add_executable(${test} ${test}.cpp)
   target_link_libraries(${test} PRIVATE irrlicht)
 

@@ -7,6 +7,7 @@
 
 #include "CPrismaDriver.h"
 #include "CPrismaTexture.h"
+#include "CPrismaShaderMaterial.h"
 #include "CColorConverter.h"
 #include "os.h"
 #include "IMaterialRenderer.h"
@@ -17,6 +18,8 @@
 
 #include "irr3d.vert.h"
 #include "irr3d.frag.h"
+#include "irr3d_fixed.vert.h"
+#include "irr3d_fixed.frag.h"
 #include "irr2d.vert.h"
 #include "irr2d.frag.h"
 #include "shadow.vert.h"
@@ -246,6 +249,7 @@ namespace
 CPrismaDriver::CPrismaDriver(const SIrrlichtCreationParameters& params, io::IFileSystem* io,
 		const core::dimension2d<u32>& screenSize)
 	: CNullDriver(io, screenSize), Params(params), Prisma(0), QueryDrawn(false),
+	ResetMaterial(true), ActiveShader(0),
 	VertexCapacity(0), IndexCapacity(0), UniformCapacity(0),
 	PendingClearColor(true), PendingClearDepth(true), PendingClearStencil(true),
 	ClearColor(255,0,0,0), FrameOpen(false), PassSerial(1), FrameCount(0),
@@ -312,9 +316,15 @@ CPrismaDriver::~CPrismaDriver()
 		Prisma->destroy(it->getValue());
 	if (PresentPipeline.valid())
 		Prisma->destroy(PresentPipeline);
+	for (u32 i=0; i<ShaderMaterials.size(); ++i)
+	{
+		ShaderMaterials[i]->release();
+		ShaderMaterials[i]->drop();
+	}
 	const prisma::ShaderHandle shaders[] = { VertexShader3D, FragmentShader3D, VertexShader2D,
-		FragmentShader2D, ShadowVertexShader, ShadowFragmentShader, PresentVertexShader, PresentFragmentShader };
-	for (u32 i=0; i<8; ++i)
+		FragmentShader2D, ShadowVertexShader, ShadowFragmentShader, PresentVertexShader, PresentFragmentShader,
+		FixedVertexShader, FixedFragmentShader };
+	for (u32 i=0; i<10; ++i)
 		if (shaders[i].valid())
 			Prisma->destroy(shaders[i]);
 	const prisma::BufferHandle buffers[] = { VertexBuffer, IndexBuffer, UniformBuffer };
@@ -323,6 +333,8 @@ CPrismaDriver::~CPrismaDriver()
 			Prisma->destroy(buffers[i]);
 	if (White.valid())
 		Prisma->destroy(White);
+	if (Black.valid())
+		Prisma->destroy(Black);
 
 	prisma::destroyDriver(Prisma);
 }
@@ -358,6 +370,10 @@ bool CPrismaDriver::createResources()
 	FragmentShader3D = Prisma->createShader(prisma::shaderDesc(irr3d_frag, caps));
 	if (!VertexShader3D.valid() || !FragmentShader3D.valid())
 		return false;
+	FixedVertexShader = Prisma->createShader(prisma::shaderDesc(irr3d_fixed_vert, caps));
+	FixedFragmentShader = Prisma->createShader(prisma::shaderDesc(irr3d_fixed_frag, caps));
+	if (!FixedVertexShader.valid() || !FixedFragmentShader.valid())
+		return false;
 	VertexShader2D = Prisma->createShader(prisma::shaderDesc(irr2d_vert, caps));
 	FragmentShader2D = Prisma->createShader(prisma::shaderDesc(irr2d_frag, caps));
 	ShadowVertexShader = Prisma->createShader(prisma::shaderDesc(shadow_vert, caps));
@@ -383,7 +399,11 @@ bool CPrismaDriver::createResources()
 	desc.data = &white;
 	White = Prisma->createTexture(desc);
 
-	return PresentPipeline.valid() && White.valid();
+	const u32 black = 0xff000000;
+	desc.data = &black;
+	Black = Prisma->createTexture(desc);
+
+	return PresentPipeline.valid() && White.valid() && Black.valid();
 }
 
 
@@ -581,12 +601,29 @@ void CPrismaDriver::flush()
 			Prisma->bindPipeline(command.Pipeline);
 			Prisma->bindVertexBuffer(0, command.VertexBuffer.valid() ? command.VertexBuffer : VertexBuffer, command.VertexOffset);
 			Prisma->bindIndexBuffer(command.IndexBuffer.valid() ? command.IndexBuffer : IndexBuffer);
-			Prisma->bindUniformBuffer(0, UniformBuffer, command.UniformOffset,
-				command.Is3D ? sizeof(SUniforms3D) : sizeof(SDrawUniforms));
-			if (command.Is3D)
-				Prisma->bindUniformBuffer(1, UniformBuffer, command.LightOffset, sizeof(SLightUniforms));
-			for (u32 unit=0; unit<(command.Is3D ? Units : 1); ++unit)
-				Prisma->bindTexture(unit, command.Textures[unit], command.Samplers[unit]);
+			if (command.User)
+			{
+				if (command.BlockMask & 1)
+					Prisma->bindUniformBuffer(0, UniformBuffer, command.UniformOffset, sizeof(SUniforms3D));
+				if (command.BlockMask & 2)
+					Prisma->bindUniformBuffer(1, UniformBuffer, command.LightOffset, sizeof(SLightUniforms));
+				Prisma->bindUniformBuffer(EPSB_STATE, UniformBuffer, command.StateOffset, sizeof(SPrismaShaderState));
+				for (u32 i=0; i<2; ++i)
+					if (command.BlockSize[i])
+						Prisma->bindUniformBuffer(EPSB_VERTEX+i, UniformBuffer, command.BlockOffset[i], command.BlockSize[i]);
+				for (u32 unit=0; unit<MaxSamplers; ++unit)
+					if (command.TextureMask & (1u << unit))
+						Prisma->bindTexture(unit, command.Textures[unit], command.Samplers[unit]);
+			}
+			else
+			{
+				Prisma->bindUniformBuffer(0, UniformBuffer, command.UniformOffset,
+					command.Is3D ? sizeof(SUniforms3D) : sizeof(SDrawUniforms));
+				if (command.Is3D)
+					Prisma->bindUniformBuffer(1, UniformBuffer, command.LightOffset, sizeof(SLightUniforms));
+				for (u32 unit=0; unit<(command.Is3D ? Units : 1); ++unit)
+					Prisma->bindTexture(unit, command.Textures[unit], command.Samplers[unit]);
+			}
 			Prisma->drawIndexed(command.IndexCount, command.FirstIndex);
 		}
 		if (query.valid())
@@ -646,9 +683,21 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 	if (node)
 		return node->getValue();
 
+	const CPrismaShaderMaterial* user = key.Shader == ES_USER ? ShaderMaterials[key.User-1] : 0;
+	// attributes and textures of the built in 3d shader
+	const bool is3D = key.Shader == ES_3D || user;
+
 	prisma::PipelineDesc desc;
-	desc.vertexShader = key.Shader == ES_3D ? VertexShader3D : (key.Shader == ES_2D ? VertexShader2D : ShadowVertexShader);
-	desc.fragmentShader = key.Shader == ES_3D ? FragmentShader3D : (key.Shader == ES_2D ? FragmentShader2D : ShadowFragmentShader);
+	if (user)
+	{
+		desc.vertexShader = user->Stages[0].Shader.valid() ? user->Stages[0].Shader : FixedVertexShader;
+		desc.fragmentShader = user->Stages[1].Shader.valid() ? user->Stages[1].Shader : FixedFragmentShader;
+	}
+	else
+	{
+		desc.vertexShader = key.Shader == ES_3D ? VertexShader3D : (key.Shader == ES_2D ? VertexShader2D : ShadowVertexShader);
+		desc.fragmentShader = key.Shader == ES_3D ? FragmentShader3D : (key.Shader == ES_2D ? FragmentShader2D : ShadowFragmentShader);
+	}
 	desc.topology = (prisma::Topology)key.Topology;
 
 	// the three vertex types begin like S3DVertex
@@ -679,14 +728,20 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 		{ 2, prisma::VertexFormat::UByte4Norm, 24 },
 		{ 3, prisma::VertexFormat::Float2, 28 }
 	};
-	const SAttribute* attributes = key.Shader == ES_3D ? attributes3D : attributes2D;
+	const SAttribute* attributes = is3D ? attributes3D : attributes2D;
 	// a shadow volume is positions alone
-	desc.attributeCount = key.Shader == ES_3D ? 7 : (key.Shader == ES_2D ? 3 : 1);
+	desc.attributeCount = is3D ? 7 : (key.Shader == ES_2D ? 3 : 1);
 	for (u32 i=0; i<desc.attributeCount; ++i)
 	{
 		desc.attributes[i].location = attributes[i].Location;
 		desc.attributes[i].format = attributes[i].Format;
 		desc.attributes[i].offset = attributes[i].Offset;
+	}
+	// gl_MultiTexCoord1 of a shader is the whole tangent
+	if (user && vType == EVT_TANGENTS)
+	{
+		desc.attributes[4].format = prisma::VertexFormat::Float3;
+		desc.attributes[4].offset = 36;
 	}
 	desc.vertexBuffers[0].stride = key.Shader == ES_SHADOW ? sizeof(core::vector3df) : getVertexPitchFromType(vType);
 	desc.vertexBufferCount = 1;
@@ -699,7 +754,31 @@ prisma::PipelineHandle CPrismaDriver::getPipeline(const SPipelineKey& key)
 
 	desc.uniformBlocks[0] = { "Draw", 0 };
 	desc.uniformBlockCount = 1;
-	if (key.Shader != ES_SHADOW)
+	if (user)
+	{
+		const bool fixedVertex = !user->Stages[0].Shader.valid();
+		const bool fixedFragment = !user->Stages[1].Shader.valid();
+		desc.uniformBlockCount = 0;
+		if (fixedVertex || fixedFragment)
+			desc.uniformBlocks[desc.uniformBlockCount++] = { "Draw", 0 };
+		if (fixedVertex)
+			desc.uniformBlocks[desc.uniformBlockCount++] = { "Lights", 1 };
+		desc.uniformBlocks[desc.uniformBlockCount++] = { PrismaShaderBlockNames[0], EPSB_STATE };
+		for (u32 i=0; i<2; ++i)
+			if (user->Stages[i].Data.size())
+				desc.uniformBlocks[desc.uniformBlockCount++] = { PrismaShaderBlockNames[1+i], EPSB_VERTEX+i };
+
+		static const c8* const names[MaxSamplers] = { "irr_s0", "irr_s1", "irr_s2", "irr_s3", "irr_s4", "irr_s5", "irr_s6", "irr_s7" };
+		if (fixedFragment)
+		{
+			desc.textures[desc.textureCount++] = { "uTexture0", 0 };
+			desc.textures[desc.textureCount++] = { "uTexture1", 1 };
+		}
+		for (u32 i=0; i<MaxSamplers; ++i)
+			if ((user->StageSamplers[0] | user->StageSamplers[1]) & (1u << i))
+				desc.textures[desc.textureCount++] = { names[i], i };
+	}
+	else if (key.Shader != ES_SHADOW)
 	{
 		desc.textures[0] = { key.Shader == ES_3D ? "uTexture0" : "uTexture", 0 };
 		desc.textureCount = 1;
@@ -842,6 +921,8 @@ void CPrismaDriver::record(const void* vertices, u32 vertexCount, E_VERTEX_TYPE 
 		source = textureAlpha ? EAS_TEXTURE_ONLY : (state.ColorAlpha ? EAS_COLOR_ONLY : EAS_MODULATE_BOTH);
 	const bool blend = textureAlpha || state.ColorAlpha;
 
+	unsetMaterialRenderer();
+
 	SPipelineKey key;
 	memset(&key, 0, sizeof(key));
 	setTargetKey(key);
@@ -942,6 +1023,7 @@ void CPrismaDriver::submit(SCommand& command, const void* uniforms, u32 uniformS
 		last->Samplers[0] == command.Samplers[0] && last->Textures[1] == command.Textures[1] &&
 		last->Samplers[1] == command.Samplers[1] && last->UniformOffset == command.UniformOffset &&
 		last->LightOffset == command.LightOffset && last->Query == command.Query &&
+		sameShaderState(*last, command) &&
 		sameViewport(last->Viewport, command.Viewport) && sameRect(last->Scissor, command.Scissor) &&
 		(command.VertexOffset - last->VertexOffset) % command.Stride == 0;
 	const u32 base = merge ? (command.VertexOffset - last->VertexOffset) / command.Stride : 0;
@@ -1270,6 +1352,13 @@ bool CPrismaDriver::queryFeature(E_VIDEO_DRIVER_FEATURE feature) const
 	case EVDF_RENDER_TO_TARGET:
 	case EVDF_FRAMEBUFFER_OBJECT:
 	case EVDF_MULTIPLE_RENDER_TARGETS:
+	// GLSL only; the assembly programs the other features speak of are not there
+	case EVDF_ARB_GLSL:
+	case EVDF_VERTEX_SHADER_1_1:
+	case EVDF_VERTEX_SHADER_2_0:
+	case EVDF_PIXEL_SHADER_1_1:
+	case EVDF_PIXEL_SHADER_1_2:
+	case EVDF_PIXEL_SHADER_2_0:
 		return true;
 	case EVDF_STENCIL_BUFFER:
 		return Params.Stencilbuffer;
@@ -1306,8 +1395,12 @@ void CPrismaDriver::setMaterial(const SMaterial& material)
 void CPrismaDriver::removeTexture(ITexture* texture)
 {
 	for (u32 i=0; i<MATERIAL_MAX_TEXTURES; ++i)
+	{
 		if (Material.getTexture(i) == texture)
 			Material.setTexture(i, 0);
+		if (LastMaterial.getTexture(i) == texture)
+			LastMaterial.setTexture(i, 0);
+	}
 	CNullDriver::removeTexture(texture);
 }
 
@@ -1567,6 +1660,7 @@ void CPrismaDriver::drawStencilShadowVolume(const core::array<core::vector3df>& 
 		return;
 
 	const bool visible = (debugDataVisible & (scene::EDS_SKELETON|scene::EDS_MESH_WIRE_OVERLAY)) != 0;
+	unsetMaterialRenderer();
 
 	SPipelineKey key;
 	memset(&key, 0, sizeof(key));
@@ -1613,6 +1707,7 @@ void CPrismaDriver::drawStencilShadow(bool clearStencilBuffer, video::SColor lef
 {
 	if (!queryFeature(EVDF_STENCIL_BUFFER))
 		return;
+	unsetMaterialRenderer();
 
 	SPipelineKey key;
 	memset(&key, 0, sizeof(key));
@@ -1890,7 +1985,20 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 	if (triangles && Material.FrontfaceCulling && Material.BackfaceCulling)
 		return false;
 
-	const u32 type = (u32)Material.MaterialType <= EMT_ONETEXTURE_BLEND ? (u32)Material.MaterialType : (u32)EMT_SOLID;
+	// may call into the application, which may change transforms, so it comes first
+	CPrismaShaderMaterial* shader = applyMaterialRenderer();
+	u32 type = (u32)Material.MaterialType <= EMT_ONETEXTURE_BLEND ? (u32)Material.MaterialType : (u32)EMT_SOLID;
+	if (shader)
+	{
+		type = shader->BaseType;
+		// of a normal or parallax map only the blending is left
+		if (type == EMT_NORMAL_MAP_TRANSPARENT_ADD_COLOR || type == EMT_PARALLAX_MAP_TRANSPARENT_ADD_COLOR)
+			type = EMT_TRANSPARENT_ADD_COLOR;
+		else if (type == EMT_NORMAL_MAP_TRANSPARENT_VERTEX_ALPHA || type == EMT_PARALLAX_MAP_TRANSPARENT_VERTEX_ALPHA)
+			type = EMT_TRANSPARENT_VERTEX_ALPHA;
+		else if (type == EMT_NORMAL_MAP_SOLID || type == EMT_PARALLAX_MAP_SOLID)
+			type = EMT_SOLID;
+	}
 	const bool bump = type >= EMT_NORMAL_MAP_SOLID && type <= EMT_PARALLAX_MAP_TRANSPARENT_VERTEX_ALPHA;
 
 	SPipelineKey key;
@@ -2079,9 +2187,46 @@ bool CPrismaDriver::prepare3D(SCommand& command, SUniforms3D& uniforms, E_VERTEX
 		toFloats(eye, 1.f, uniforms.BumpEye);
 	}
 
+	if (shader)
+	{
+		key.Shader = ES_USER;
+		key.User = shader->Id;
+	}
 	command.Pipeline = getPipeline(key);
 	setArea(command, 0);
 	command.LightOffset = recordLights();
+
+	if (shader)
+	{
+		SPrismaShaderState state;
+		memcpy(state.ModelViewProjection, transform.pointer(), sizeof(state.ModelViewProjection));
+		memcpy(state.ModelView, modelView.pointer(), sizeof(state.ModelView));
+		memcpy(state.Projection, Matrices[ETS_PROJECTION].pointer(), sizeof(state.Projection));
+		memcpy(state.Normal, normal.pointer(), sizeof(state.Normal));
+		for (u32 unit=0; unit<4; ++unit)
+		{
+			// gl_TextureMatrix as the OpenGL driver loads it
+			const core::matrix4& m = Matrices[ETS_TEXTURE_0 + unit];
+			core::matrix4 texture;
+			texture[0] = m[0];
+			texture[1] = m[1];
+			texture[4] = m[4];
+			texture[5] = m[5];
+			texture[12] = m[8];
+			texture[13] = m[9];
+			memcpy(state.Texture[unit], texture.pointer(), sizeof(state.Texture[unit]));
+		}
+		state.Target[0] = Targets.size() ? -1.f : 1.f;
+		state.Target[1] = (f32)size.Height;
+		state.Target[2] = alphaRef;
+		state.Target[3] = uniforms.Params[2];
+		// the arrays the OpenGL driver enables
+		state.Vertex[0] = !points && (vType != EVT_STANDARD || Material.getTexture(1)) ? 1.f : 0.f;
+		state.Vertex[1] = !points && vType == EVT_TANGENTS ? 1.f : 0.f;
+		state.Vertex[2] = Material.GouraudShading ? 0.f : 1.f;
+		state.Vertex[3] = points ? 0.f : 1.f;
+		prepareShader(command, *shader, state);
+	}
 	return true;
 }
 
@@ -2420,6 +2565,246 @@ void CPrismaDriver::deleteHardwareBuffer(SHWBufferLink* link)
 	if (buffer->Indices.valid())
 		Prisma->destroy(buffer->Indices);
 	CNullDriver::deleteHardwareBuffer(link);
+}
+
+
+s32 CPrismaDriver::addHighLevelShaderMaterial(
+	const c8* vertexShaderProgram, const c8* vertexShaderEntryPointName,
+	E_VERTEX_SHADER_TYPE vsCompileTarget,
+	const c8* pixelShaderProgram, const c8* pixelShaderEntryPointName,
+	E_PIXEL_SHADER_TYPE psCompileTarget,
+	const c8* geometryShaderProgram, const c8* geometryShaderEntryPointName,
+	E_GEOMETRY_SHADER_TYPE gsCompileTarget,
+	scene::E_PRIMITIVE_TYPE inType, scene::E_PRIMITIVE_TYPE outType,
+	u32 verticesOut, IShaderConstantSetCallBack* callback,
+	E_MATERIAL_TYPE baseMaterial, s32 userData, E_GPU_SHADING_LANGUAGE shadingLang)
+{
+	if (shadingLang == EGSL_CG)
+	{
+		os::Printer::log("Cg shaders are not supported, only GLSL", ELL_ERROR);
+		return -1;
+	}
+	if (geometryShaderProgram && *geometryShaderProgram)
+	{
+		os::Printer::log("Geometry shaders are not supported", ELL_ERROR);
+		return -1;
+	}
+	// an empty source, as of an empty file name, is no shader
+	const c8* vertex = vertexShaderProgram && *vertexShaderProgram ? vertexShaderProgram : 0;
+	const c8* fragment = pixelShaderProgram && *pixelShaderProgram ? pixelShaderProgram : 0;
+	if ((!vertex && !fragment) || ShaderMaterials.size() >= 0xfffe)
+	{
+		os::Printer::log("GLSL shader program failed to link: no shader", ELL_ERROR);
+		return -1;
+	}
+
+	// a base which has shaders itself gives its own base
+	u32 base = (u32)baseMaterial;
+	for (u32 i=0; i<ShaderMaterials.size(); ++i)
+		if (getMaterialRenderer(base) == ShaderMaterials[i])
+			base = ShaderMaterials[i]->BaseType;
+	if (base > EMT_ONETEXTURE_BLEND)
+		base = EMT_SOLID;
+	IMaterialRenderer* baseRenderer = getMaterialRenderer((u32)baseMaterial);
+
+	CPrismaShaderMaterial* material = new CPrismaShaderMaterial(this, callback, (E_MATERIAL_TYPE)base,
+		baseRenderer && baseRenderer->isTransparent(), userData);
+	material->Id = (u16)(ShaderMaterials.size() + 1);
+	if (!material->compile(vertex, fragment))
+	{
+		material->release();
+		material->drop();
+		return -1;
+	}
+	ShaderMaterials.push_back(material);
+
+	// what does not link shows with a pipeline
+	SPipelineKey key;
+	memset(&key, 0, sizeof(key));
+	key.Shader = ES_USER;
+	key.User = material->Id;
+	key.ColorCount = 1;
+	key.ColorFormat[0] = (u8)prisma::TextureFormat::RGBA8;
+	key.ColorMask = prisma::kColorAll;
+	key.DepthTest = key.DepthWrite = 1;
+	key.DepthFunc = ECFN_LESSEQUAL;
+	key.SrcBlend = EBF_ONE;
+	if (!getPipeline(key).valid())
+	{
+		os::Printer::log("GLSL shader program failed to link", ELL_ERROR);
+		Pipelines.remove(key);
+		ShaderMaterials.erase(ShaderMaterials.size()-1);
+		material->release();
+		material->drop();
+		return -1;
+	}
+
+	return addMaterialRenderer(material);
+}
+
+
+s32 CPrismaDriver::addShaderMaterial(const c8* vertexShaderProgram, const c8* pixelShaderProgram,
+	IShaderConstantSetCallBack* callback, E_MATERIAL_TYPE baseMaterial, s32 userData)
+{
+	os::Printer::log("Assembly shaders (ARB, Direct3D) are not supported, use GLSL with addHighLevelShaderMaterial", ELL_ERROR);
+	return -1;
+}
+
+
+CPrismaShaderMaterial* CPrismaDriver::applyMaterialRenderer()
+{
+	const u32 type = (u32)Material.MaterialType;
+	if (type <= EMT_ONETEXTURE_BLEND || type >= getMaterialRendererCount())
+	{
+		unsetMaterialRenderer();
+		return 0;
+	}
+
+	if (ResetMaterial || LastMaterial != Material)
+	{
+		if (!ResetMaterial && LastMaterial.MaterialType != Material.MaterialType)
+			getMaterialRenderer(LastMaterial.MaterialType)->OnUnsetMaterial();
+		getMaterialRenderer(type)->OnSetMaterial(Material, LastMaterial, ResetMaterial, this);
+		LastMaterial = Material;
+		ResetMaterial = false;
+	}
+
+	ActiveShader = 0;
+	getMaterialRenderer(type)->OnRender(this, EVT_STANDARD);
+	CPrismaShaderMaterial* shader = ActiveShader;
+	ActiveShader = 0;
+	return shader;
+}
+
+
+void CPrismaDriver::unsetMaterialRenderer()
+{
+	if (ResetMaterial)
+		return;
+	ResetMaterial = true;
+	getMaterialRenderer(LastMaterial.MaterialType)->OnUnsetMaterial();
+}
+
+
+u32 CPrismaDriver::recordBlock(const void* data, u32 size, const u32* lastOffset)
+{
+	if (lastOffset && memcmp(Uniforms.const_pointer() + *lastOffset, data, size) == 0)
+		return *lastOffset;
+	u32 offset;
+	const u32 alignment = core::max_(Prisma->caps().uniformBufferOffsetAlignment, 16u);
+	memcpy(append(Uniforms, size, alignment, offset), data, size);
+	return offset;
+}
+
+
+void CPrismaDriver::prepareShader(SCommand& command, CPrismaShaderMaterial& shader, const SPrismaShaderState& state)
+{
+	const bool fixedVertex = !shader.Stages[0].Shader.valid();
+	const bool fixedFragment = !shader.Stages[1].Shader.valid();
+	command.User = shader.Id;
+	command.BlockMask = (fixedVertex || fixedFragment ? 1 : 0) | (fixedVertex ? 2 : 0);
+
+	// the textures of the fixed function stage are already in the command
+	command.TextureMask = fixedFragment ? (1u << Units) - 1 : 0;
+	for (u32 i=0; i<shader.Samplers.size(); ++i)
+	{
+		const u32 slot = shader.FirstSampler + i;
+		const s32 layer = shader.SamplerLayers[i];
+		const bool valid = layer >= 0 && layer < (s32)MATERIAL_MAX_TEXTURES;
+		const CPrismaTexture* texture = valid ? ownTexture(Material.getTexture(layer)) : 0;
+		if (texture && isTarget(texture))
+			texture = 0;
+		command.Textures[slot] = texture ? texture->getHandle() : Black;
+		command.Samplers[slot] = getLayerSampler(valid ? layer : 0, texture);
+		command.TextureMask |= 1u << slot;
+		if (texture)
+			texture->RecordedSerial = PassSerial;
+	}
+
+	const SCommand* last = Commands.size() && Commands.getLast().User == shader.Id ? &Commands.getLast() : 0;
+	command.StateOffset = recordBlock(&state, sizeof(state), last ? &last->StateOffset : 0);
+	for (u32 i=0; i<2; ++i)
+	{
+		command.BlockSize[i] = shader.Stages[i].Data.size();
+		if (!command.BlockSize[i])
+			continue;
+		// the offset is read before the data is appended, which may move the array
+		const u32 previous = last ? last->BlockOffset[i] : 0;
+		command.BlockOffset[i] = recordBlock(shader.Stages[i].Data.const_pointer(), command.BlockSize[i],
+			last ? &previous : 0);
+		last = Commands.size() && Commands.getLast().User == shader.Id ? &Commands.getLast() : 0;
+	}
+}
+
+
+bool CPrismaDriver::sameShaderState(const SCommand& a, const SCommand& b)
+{
+	if (a.User != b.User)
+		return false;
+	if (!a.User)
+		return true;
+	if (a.TextureMask != b.TextureMask || a.StateOffset != b.StateOffset ||
+			a.BlockOffset[0] != b.BlockOffset[0] || a.BlockOffset[1] != b.BlockOffset[1])
+		return false;
+	for (u32 i=0; i<MaxSamplers; ++i)
+		if ((a.TextureMask & (1u << i)) && (a.Textures[i] != b.Textures[i] || a.Samplers[i] != b.Samplers[i]))
+			return false;
+	return true;
+}
+
+
+void CPrismaDriver::setBasicRenderStates(const SMaterial& material, const SMaterial& lastMaterial,
+		bool resetAllRenderstates)
+{
+}
+
+
+void CPrismaDriver::setVertexShaderConstant(const f32* data, s32 startRegister, s32 constantAmount)
+{
+	os::Printer::log("Cannot set constant, please use high level shader call instead.", ELL_WARNING);
+}
+
+
+void CPrismaDriver::setPixelShaderConstant(const f32* data, s32 startRegister, s32 constantAmount)
+{
+	os::Printer::log("Cannot set constant, use high level shader call.", ELL_WARNING);
+}
+
+
+bool CPrismaDriver::setVertexShaderConstant(const c8* name, const f32* floats, int count)
+{
+	return setPixelShaderConstant(name, floats, count);
+}
+
+
+bool CPrismaDriver::setVertexShaderConstant(const c8* name, const bool* bools, int count)
+{
+	return setPixelShaderConstant(name, bools, count);
+}
+
+
+bool CPrismaDriver::setVertexShaderConstant(const c8* name, const s32* ints, int count)
+{
+	return setPixelShaderConstant(name, ints, count);
+}
+
+
+bool CPrismaDriver::setPixelShaderConstant(const c8* name, const f32* floats, int count)
+{
+	os::Printer::log("Error: Please call services->setPixelShaderConstant(), not VideoDriver->setPixelShaderConstant().");
+	return false;
+}
+
+
+bool CPrismaDriver::setPixelShaderConstant(const c8* name, const bool* bools, int count)
+{
+	return setPixelShaderConstant(name, (const f32*)0, count);
+}
+
+
+bool CPrismaDriver::setPixelShaderConstant(const c8* name, const s32* ints, int count)
+{
+	return setPixelShaderConstant(name, (const f32*)0, count);
 }
 
 

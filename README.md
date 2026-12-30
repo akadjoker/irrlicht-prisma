@@ -22,7 +22,9 @@ This is an altered version, not the original Irrlicht Engine. The first commit i
 
 Work in progress; `TODO.md` has the steps. The 2D and the fixed function 3D side work: every built-in
 material, lights, fog, hardware buffers, render targets (also several at once), stencil shadows and
-occlusion queries. The shaders of an application are not there yet.
+occlusion queries, and the GLSL shaders of an application, which are translated and compiled at run
+time with [glslang](https://github.com/KhronosGroup/glslang). Assembly, HLSL, Cg and geometry shaders
+are not supported.
 
 ## Source
 
@@ -32,6 +34,8 @@ cd irrlicht-prisma
 git submodule update --init
 git -C external/prisma submodule update --init
 ```
+
+The first `submodule update` fetches prisma and glslang. An older clone needs it again for glslang.
 
 ## Build
 
@@ -45,9 +49,9 @@ ctest --test-dir build
 ```
 
 `IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. All examples but
-14 (Win32 only) are built; 10, 11 and 16 lack the shader parts, which step 6 brings. The tests draw
-headless and read pixels back: `draw2d`, `draw3d` and `targets` (render targets, stencil shadows,
-occlusion queries), each on Vulkan and OpenGL. `draw3d_gl` fails on flat shading, a fault in prisma
+14 (Win32 only) are built. The tests draw headless and read pixels back: `draw2d`, `draw3d`,
+`targets` (render targets, stencil shadows, occlusion queries) and `shaders`, each on Vulkan and
+OpenGL. `draw3d_gl` fails on flat shading, a fault in prisma
 listed in `TODO.md`. The examples load `../../media`, so run them from their own folder:
 
 ```sh
@@ -59,7 +63,7 @@ Environment variables read by the device:
 
 | Variable | Effect |
 |---|---|
-| `IRR_BACKEND` | `vulkan` (default) or `gl`; also answers the driver question of the examples |
+| `IRR_BACKEND` | `vulkan` (default) or `gl`; with it or `IRR_HEADLESS` the examples do not ask for a driver |
 | `IRR_HEADLESS=1` | no window; the timer advances 1/60 s per frame |
 | `IRR_FRAMES=n` | `run()` returns false after n frames (1 when headless and not set) |
 | `IRR_SAVE=file.png` | writes the last frame |
@@ -78,6 +82,7 @@ source/Irrlicht/   the engine
 examples/          the Irrlicht examples
 media/             their models, textures and maps
 external/prisma    the rendering backend, which brings zen_plataform
+external/glslang   the GLSL compiler, tag 16.7.0
 ```
 
 ## Licence

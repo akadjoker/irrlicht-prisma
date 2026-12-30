@@ -20,8 +20,9 @@ static irr::video::E_DRIVER_TYPE driverChoiceConsole(bool allDrivers=true)
 {
 	const char* const names[] = {"NullDriver","Software Renderer","Burning's Video","Direct3D 8.1","Direct3D 9.0c","OpenGL 1.x/2.x/3.x","prisma Vulkan","prisma OpenGL"};
 	// runs without somebody to answer, the device reads IRR_BACKEND
+	// as if OpenGL was picked, which examples with shaders ask for; IRR_BACKEND says what draws
 	if (getenv("IRR_HEADLESS") || getenv("IRR_BACKEND"))
-		return irr::video::EDT_PRISMA_VULKAN;
+		return irr::video::EDT_OPENGL;
 
 	printf("Please select the driver you want:\n");
 	irr::u32 i=0;

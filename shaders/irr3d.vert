@@ -10,6 +10,29 @@ layout(location = 4) in vec2 aTexCoord1;
 layout(location = 5) in vec3 aTangent;
 layout(location = 6) in vec3 aBinormal;
 
+#ifdef IRR_SHADER_STAGES
+// the fixed function vertex stage before a fragment shader of the application
+layout(location = 0) out irr_Varyings
+{
+    vec4 irr_FrontColor;
+    flat vec4 irr_FlatColor;
+    vec4 irr_FrontSecondaryColor;
+    float irr_FogFragCoord;
+    vec4 irr_TexCoord[8];
+};
+
+vec4 vColor;
+vec4 vFlatColor;
+vec4 vSpecular;
+vec4 vFlatSpecular;
+vec2 vTexCoord0;
+vec2 vTexCoord1;
+//! fog factor, or the distance when the fog is per pixel
+float vFog;
+vec3 vLightVector0;
+vec3 vLightVector1;
+vec3 vEyeVector;
+#else
 layout(location = 0) out vec4 vColor;
 layout(location = 1) flat out vec4 vFlatColor;
 layout(location = 2) out vec4 vSpecular;
@@ -21,6 +44,7 @@ layout(location = 6) out float vFog;
 layout(location = 7) out vec3 vLightVector0;
 layout(location = 8) out vec3 vLightVector1;
 layout(location = 9) out vec3 vEyeVector;
+#endif
 
 struct Light
 {
@@ -163,4 +187,14 @@ void main()
     gl_PointSize = uParams.z;
     if ((flags & FLAG_ATTENUATE_POINTS) != 0)
         gl_PointSize = min(uParams.z * sqrt(1.0 / (1.0 + length(eye))), uParams.z);
+
+#ifdef IRR_SHADER_STAGES
+    irr_FrontColor = irr_FlatColor = primary;
+    irr_FrontSecondaryColor = vec4(secondary, 1.0);
+    irr_FogFragCoord = fogDistance;
+    for (int i = 0; i < 8; ++i)
+        irr_TexCoord[i] = vec4(0.0, 0.0, 0.0, 1.0);
+    irr_TexCoord[0].xy = vTexCoord0;
+    irr_TexCoord[1].xy = vTexCoord1;
+#endif
 }

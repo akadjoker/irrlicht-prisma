@@ -10,6 +10,8 @@
 
 #include "CNullDriver.h"
 #include "SIrrCreationParameters.h"
+#include "IMaterialRendererServices.h"
+#include "CPrismaShaderTranslator.h"
 #include "prisma/rhi/Driver.h"
 
 namespace irr
@@ -18,6 +20,7 @@ namespace video
 {
 
 class CPrismaTexture;
+class CPrismaShaderMaterial;
 
 //! Video driver on prisma.
 /** Irrlicht changes state and draws from CPU memory at any moment, while prisma
@@ -26,7 +29,7 @@ only recorded, with its vertices, indices and uniforms, and flush() uploads all
 of it and replays it in one pass. The frame is drawn into a texture which
 endScene copies to the window, so it can be read back at any time. prisma keeps
 the bottom row first in a texture that was drawn to, createScreenShot turns it. */
-class CPrismaDriver : public CNullDriver
+class CPrismaDriver : public CNullDriver, public IMaterialRendererServices
 {
 public:
 
@@ -148,6 +151,40 @@ public:
 
 	virtual core::dimension2du getMaxTextureSize() const;
 
+	using CNullDriver::addHighLevelShaderMaterial;
+	using CNullDriver::addShaderMaterial;
+
+	//! GLSL only, see queryFeature
+	virtual s32 addHighLevelShaderMaterial(
+		const c8* vertexShaderProgram, const c8* vertexShaderEntryPointName,
+		E_VERTEX_SHADER_TYPE vsCompileTarget,
+		const c8* pixelShaderProgram, const c8* pixelShaderEntryPointName,
+		E_PIXEL_SHADER_TYPE psCompileTarget,
+		const c8* geometryShaderProgram, const c8* geometryShaderEntryPointName,
+		E_GEOMETRY_SHADER_TYPE gsCompileTarget,
+		scene::E_PRIMITIVE_TYPE inType, scene::E_PRIMITIVE_TYPE outType,
+		u32 verticesOut, IShaderConstantSetCallBack* callback,
+		E_MATERIAL_TYPE baseMaterial, s32 userData, E_GPU_SHADING_LANGUAGE shadingLang);
+
+	virtual s32 addShaderMaterial(const c8* vertexShaderProgram, const c8* pixelShaderProgram,
+		IShaderConstantSetCallBack* callback, E_MATERIAL_TYPE baseMaterial, s32 userData);
+
+	//! the services of application material renderers which are not GLSL ones
+	virtual void setBasicRenderStates(const SMaterial& material, const SMaterial& lastMaterial,
+		bool resetAllRenderstates);
+	virtual bool setVertexShaderConstant(const c8* name, const f32* floats, int count);
+	virtual bool setVertexShaderConstant(const c8* name, const bool* bools, int count);
+	virtual bool setVertexShaderConstant(const c8* name, const s32* ints, int count);
+	virtual void setVertexShaderConstant(const f32* data, s32 startRegister, s32 constantAmount=1);
+	virtual bool setPixelShaderConstant(const c8* name, const f32* floats, int count);
+	virtual bool setPixelShaderConstant(const c8* name, const bool* bools, int count);
+	virtual bool setPixelShaderConstant(const c8* name, const s32* ints, int count);
+	virtual void setPixelShaderConstant(const f32* data, s32 startRegister, s32 constantAmount=1);
+	virtual IVideoDriver* getVideoDriver() { return this; }
+
+	//! called by the OnRender of a material with shaders: it draws what follows
+	void useShaderMaterial(CPrismaShaderMaterial* material) { ActiveShader = material; }
+
 	prisma::Driver* getPrisma() const { return Prisma; }
 
 	//! replays the recorded draws
@@ -185,6 +222,8 @@ private:
 	static const u32 MaxTargets = 4;
 	//! texture units the built in materials sample
 	static const u32 Units = 2;
+	//! texture slots of a draw, those of the built in materials first
+	static const u32 MaxSamplers = 8;
 
 	//! uniform block of the 2d shaders and of the shadow shaders
 	struct SDrawUniforms
@@ -198,7 +237,9 @@ private:
 	{
 		ES_2D = 0,
 		ES_3D,
-		ES_SHADOW
+		ES_SHADOW,
+		//! shaders of the application
+		ES_USER
 	};
 
 	enum E_STENCIL_MODE
@@ -298,6 +339,10 @@ private:
 		u8 Flipped;
 		s8 BiasConstant;
 		s8 BiasSlope;
+		//! keys are compared as bytes, so none is left to the compiler
+		u8 Unused;
+		//! CPrismaShaderMaterial::Id of ES_USER
+		u16 User;
 
 		bool operator<(const SPipelineKey& other) const
 		{
@@ -312,11 +357,15 @@ private:
 	struct SCommand
 	{
 		SCommand() : Topology(prisma::Topology::Triangles), Is3D(false), Stride(0),
-			VertexOffset(0), UniformOffset(0), LightOffset(0), FirstIndex(0), IndexCount(0) {}
+			VertexOffset(0), UniformOffset(0), LightOffset(0), FirstIndex(0), IndexCount(0),
+			User(0), TextureMask(0), BlockMask(0), StateOffset(0)
+		{
+			BlockOffset[0] = BlockOffset[1] = BlockSize[0] = BlockSize[1] = 0;
+		}
 
 		prisma::PipelineHandle Pipeline;
-		prisma::TextureHandle Textures[Units];
-		prisma::SamplerHandle Samplers[Units];
+		prisma::TextureHandle Textures[MaxSamplers];
+		prisma::SamplerHandle Samplers[MaxSamplers];
 		//! invalid for data recorded into the buffers of the frame
 		prisma::BufferHandle VertexBuffer;
 		prisma::BufferHandle IndexBuffer;
@@ -332,6 +381,15 @@ private:
 		u32 LightOffset;
 		u32 FirstIndex;
 		u32 IndexCount;
+		//! CPrismaShaderMaterial::Id, 0 for a built in shader
+		u16 User;
+		//! of a draw with shaders of the application: the slots with a texture,
+		//! the fixed function blocks in BlockMask and its own blocks
+		u32 TextureMask;
+		u32 BlockMask;
+		u32 StateOffset;
+		u32 BlockOffset[2];
+		u32 BlockSize[2];
 	};
 
 	struct SState2D
@@ -392,6 +450,8 @@ private:
 
 	void setArea(SCommand& command, const core::rect<s32>* scissor) const;
 
+	static bool sameShaderState(const SCommand& a, const SCommand& b);
+
 	//! adds the command; vertices and indices are copied unless it has buffers of its own
 	void submit(SCommand& command, const void* uniforms, u32 uniformSize,
 		const void* vertices, u32 vertexCount, const u32* indices, u32 indexCount);
@@ -405,6 +465,15 @@ private:
 
 	void assignLight(u32 lightIndex);
 	u32 recordLights();
+
+	//! calls the material renderer of the application as the OpenGL driver does;
+	//! returns the material with shaders which draws, or 0
+	CPrismaShaderMaterial* applyMaterialRenderer();
+	void unsetMaterialRenderer();
+	//! textures and uniforms of a draw with shaders of the application
+	void prepareShader(SCommand& command, CPrismaShaderMaterial& shader, const SPrismaShaderState& state);
+	//! appends uniforms, or returns where the same bytes of the last draw of the material are
+	u32 recordBlock(const void* data, u32 size, const u32* lastOffset);
 
 	bool uploadBuffer(SPrismaHWBuffer* buffer, prisma::BufferHandle& handle, u32& capacity,
 		prisma::BufferUsage usage, prisma::IndexFormat indexFormat,
@@ -436,6 +505,12 @@ private:
 	core::matrix4 Matrices[ETS_COUNT];
 	SMaterial Material;
 
+	//! one per material with shaders, in the order of their Id
+	core::array<CPrismaShaderMaterial*> ShaderMaterials;
+	//! the material last given to an application renderer
+	SMaterial LastMaterial;
+	bool ResetMaterial;
+	CPrismaShaderMaterial* ActiveShader;
 	core::array<SCommand> Commands;
 	core::array<u8> Vertices;
 	core::array<u8> Indices;
@@ -453,6 +528,9 @@ private:
 	prisma::ShaderHandle FragmentShader3D;
 	prisma::ShaderHandle VertexShader2D;
 	prisma::ShaderHandle FragmentShader2D;
+	//! irr3d for a material which has a shader for one stage only
+	prisma::ShaderHandle FixedVertexShader;
+	prisma::ShaderHandle FixedFragmentShader;
 	prisma::ShaderHandle ShadowVertexShader;
 	prisma::ShaderHandle ShadowFragmentShader;
 	prisma::ShaderHandle PresentVertexShader;
@@ -477,6 +555,8 @@ private:
 	double StatBytes;
 	double StatStart;
 	prisma::TextureHandle White;
+	//! what a sampler without a texture reads
+	prisma::TextureHandle Black;
 
 	prisma::TextureHandle BackBuffer;
 	prisma::TextureHandle DepthBuffer;

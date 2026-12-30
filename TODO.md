@@ -5,7 +5,7 @@
 - [x] 3. prisma driver, 2D: images, text, rectangles, lines; example 05 (GUI) and 06
 - [x] 4. prisma driver, 3D: mesh buffers, every built-in material, lights, fog; examples 01, 02, 04, 07, 12
 - [x] 5. Render targets, stencil shadows, occlusion queries; examples 08, 13, 26
-- [ ] 6. Shaders of the application; examples 10, 11, 16
+- [x] 6. Shaders of the application; examples 10, 11, 16
 - [x] 7. Remove the old devices and drivers
 - [ ] 8. Same pictures on Vulkan and OpenGL for every example
 
@@ -55,9 +55,10 @@ The paths below are under `external/prisma`.
 
 - Anti-aliasing (multisampling, line and point smoothing, alpha to coverage), joysticks, gamma,
   `sourceRect` and `videoData` of `beginScene`.
-- Texture layers 2 and 3: no built-in material samples them; they are for the shaders of step 6.
+- Texture layers 2 and 3: no built-in material samples them, only the shaders of an application do.
 - `EBO_MIN_ALPHA`, `EBO_MAX_ALPHA` and the `_FACTOR` operations are plain minimum and maximum.
-- Material renderers added by the application draw as `EMT_SOLID` until step 6.
+- Shaders other than GLSL: assembly (`addShaderMaterial`), HLSL, Cg and geometry shaders. The
+  calls return -1 with a log and `queryFeature` says false for them.
 - The colour mask and blend settings of `IRenderTarget`: every target of an MRT takes those of the
   material (`EVDF_MRT_BLEND`, `EVDF_MRT_COLOR_MASK` and `EVDF_MRT_BLEND_FUNC` are false). The
   frame buffer cannot be one of several targets.
@@ -69,3 +70,19 @@ The paths below are under `external/prisma`.
 - Targets of one size share a depth and stencil buffer, as in the OpenGL driver. It always has a
   stencil, which the one of the OpenGL driver lacks, so shadows also work in a target.
 - Changing from the frame buffer right after `beginScene` costs a pass which only clears it.
+
+## Shaders of the application
+
+The driver translates the old GLSL of an application and compiles it at run time with glslang.
+`#version 330` shaders with `in` and `out` between the stages also work. Not covered:
+
+- `gl_LightSource`, `gl_FrontMaterial`, `gl_Fog` and the inverse and transpose matrices:
+  such a shader does not compile. `gl_ClipVertex` is ignored.
+- Samplers other than a single `sampler2D` (no cube, shadow, 3D or array samplers).
+- Uniform blocks of the shader, and initial values of uniforms (dropped with a warning).
+- Vertex attributes of the application, also `in` inputs of a vertex shader: they read zero.
+- Non square matrices and `uint` cannot be set, as in the OpenGL driver of 1.8.5.
+- A shader which reads a render target with coordinates of its own sees the top row first; in the
+  OpenGL driver of 1.8.5 the bottom row was first (not compared).
+- `setBasicRenderStates` of a material renderer of the application does nothing.
+- `dFdy` in a render target and `gl_PointCoord` are not tested.

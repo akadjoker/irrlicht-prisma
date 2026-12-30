@@ -56,8 +56,22 @@ target_compile_definitions(irrlicht PUBLIC _IRR_STATIC_LIB_
 if(NOT MSVC)
   target_compile_options(irrlicht PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 endif()
-target_link_libraries(irrlicht PRIVATE prisma platform)
+target_link_libraries(irrlicht PRIVATE prisma platform glslang glslang-default-resource-limits)
+target_include_directories(irrlicht PRIVATE ${PROJECT_SOURCE_DIR}/external/glslang)
 prisma_shaders(irrlicht shaders/irr3d.vert shaders/irr3d.frag shaders/irr2d.vert shaders/irr2d.frag shaders/shadow.vert shaders/shadow.frag shaders/present.vert shaders/present.frag)
+foreach(stage vert frag)
+  prisma_shader_variant(irrlicht NAME irr3d_fixed.${stage} SOURCE shaders/irr3d.${stage}
+    DEFINES "#define IRR_SHADER_STAGES 1\n"
+    DEPENDS ${PROJECT_SOURCE_DIR}/shaders/irr3d.glsl)
+endforeach()
+
+# compiles the shaders of an application when it hands them over
+set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/glslang EXCLUDE_FROM_ALL)
 
 # the headless OpenGL context prisma's tests use
 find_package(OpenGL COMPONENTS EGL)

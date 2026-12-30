@@ -2,6 +2,28 @@
 #extension GL_GOOGLE_include_directive : require
 #include "irr3d.glsl"
 
+#ifdef IRR_SHADER_STAGES
+// the fixed function fragment stage behind a vertex shader of the application
+layout(location = 0) in irr_Varyings
+{
+    vec4 irr_FrontColor;
+    flat vec4 irr_FlatColor;
+    vec4 irr_FrontSecondaryColor;
+    float irr_FogFragCoord;
+    vec4 irr_TexCoord[8];
+};
+
+vec4 vColor;
+vec4 vFlatColor;
+vec4 vSpecular;
+vec4 vFlatSpecular;
+vec2 vTexCoord0;
+vec2 vTexCoord1;
+float vFog;
+vec3 vLightVector0;
+vec3 vLightVector1;
+vec3 vEyeVector;
+#else
 layout(location = 0) in vec4 vColor;
 layout(location = 1) flat in vec4 vFlatColor;
 layout(location = 2) in vec4 vSpecular;
@@ -12,6 +34,7 @@ layout(location = 6) in float vFog;
 layout(location = 7) in vec3 vLightVector0;
 layout(location = 8) in vec3 vLightVector1;
 layout(location = 9) in vec3 vEyeVector;
+#endif
 
 layout(set = 1, binding = 0) uniform sampler2D uTexture0;
 layout(set = 1, binding = 1) uniform sampler2D uTexture1;
@@ -99,7 +122,18 @@ vec4 bump(int type, vec4 light0, vec3 light1)
 
 void main()
 {
+#ifdef IRR_SHADER_STAGES
+    vColor = irr_FrontColor;
+    vFlatColor = irr_FlatColor;
+    vSpecular = vFlatSpecular = irr_FrontSecondaryColor;
+    vTexCoord0 = irr_TexCoord[0].xy / irr_TexCoord[0].w;
+    vTexCoord1 = irr_TexCoord[1].xy / irr_TexCoord[1].w;
+    // gl_FogFragCoord is a distance, and the shader has added no specular colour
+    vFog = irr_FogFragCoord;
+    int flags = uMode.x | FLAG_PIXEL_FOG | FLAG_LIGHTING;
+#else
     int flags = uMode.x;
+#endif
     int type = uMode.y;
     bool flatShading = (flags & FLAG_FLAT) != 0;
     vec4 primary = flatShading ? vFlatColor : vColor;
