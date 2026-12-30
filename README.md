@@ -51,8 +51,7 @@ ctest --test-dir build
 `IRRLICHT_BUILD_EXAMPLES` and `IRRLICHT_BUILD_TESTS` are on by default. All examples but
 14 (Win32 only) are built. The tests draw headless and read pixels back: `draw2d`, `draw3d`,
 `targets` (render targets, stencil shadows, occlusion queries) and `shaders`, each on Vulkan and
-OpenGL. `draw3d_gl` fails on flat shading, a fault in prisma
-listed in `TODO.md`. The examples load `../../media`, so run them from their own folder:
+OpenGL. The examples load `../../media`, so run them from their own folder:
 
 ```sh
 cd examples/05.UserInterface

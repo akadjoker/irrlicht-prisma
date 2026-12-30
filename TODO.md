@@ -13,36 +13,28 @@
 
 The paths below are under `external/prisma`.
 
-- `libprisma/src/prisma/rhi/vulkan/VulkanDriver.cpp:6953`, Vulkan: `VK_EXT_swapchain_colorspace` is
-  enabled whenever the loader has it, also when the platform asks for no `VK_KHR_surface`. Expected:
-  only together with the surface extension. Happens: validation error
-  `VUID-vkCreateInstance-ppEnabledExtensionNames-01388` (the driver still works). Case: a
-  `VulkanPlatform` whose `instanceExtensions` returns none and with no `createSurface` (off screen),
-  `DriverDesc::debug` on. Every headless Vulkan run of this repository shows it.
 - `libprisma/include/prisma/rhi/Types.h:353` (`AddressMode`), all backends: no clamp to border and no
   mirror once. `ETC_CLAMP_TO_BORDER` and `ETC_MIRROR_CLAMP*` repeat the texture instead.
 - `libprisma/include/prisma/rhi/Types.h:360` (`SamplerDesc`), all backends: no LOD bias, so
   `SMaterialLayer::LODBias` does nothing.
 - `libprisma/include/prisma/rhi/Types.h` (pipeline state), all backends: no line width, so
   `SMaterial::Thickness` does nothing for lines.
-- `libprisma/src/prisma/rhi/gl/GLDriver.cpp:1096` (next to `glClipControl`), OpenGL: the provoking
-  vertex is left at the OpenGL default, the last one; Vulkan takes the first. Expected: the same
-  conventions on every backend (`glProvokingVertex(GL_FIRST_VERTEX_CONVENTION)`). Happens: a `flat`
-  varying has another value on OpenGL. Case: one triangle with a red first vertex and green others,
-  `flat` colour: red on Vulkan, green on OpenGL. `draw3d_gl` fails on "flat shading, first vertex"
-  (`SMaterial::GouraudShading` false).
 - `libprisma/include/prisma/rhi/Types.h` (`PipelineDesc`), all backends: a `wireframe` flag only, no
   point polygon mode, so `SMaterial::PointCloud` draws filled triangles.
-- `libprisma/src/prisma/rhi/vulkan/VulkanDriver.cpp:4451` and `gl/GLDriver.cpp:3654`, all
+- `libprisma/src/prisma/rhi/vulkan/VulkanDriver.cpp:4518` and `gl/GLDriver.cpp:3546`, all
   backends: `readPixels` takes RGBA8 textures only, so a floating point render target cannot be
   read. Expected: the texels in the format of the texture. Happens: `ITexture::lock` returns 0 for
   `ECF_R16F` to `ECF_A32B32G32R32F` targets. Case: `addRenderTargetTexture` with `ECF_A32B32G32R32F`,
   then `lock`.
-- `libprisma/include/prisma/rhi/Driver.h` (`queryResult`), Vulkan `VulkanDriver.cpp:2794` and OpenGL
-  `GLDriver.cpp:2667`: a query begun again before its result was read gives no way to tell which
+- `libprisma/include/prisma/rhi/Driver.h` (`queryResult`), Vulkan `VulkanDriver.cpp:3049` and OpenGL
+  `GLDriver.cpp:2727`: a query begun again before its result was read gives no way to tell which
   run a result is of, and after the newest one was read an older one comes back (read in the
   code, not run). Irrlicht wants the result of the last run, so the driver makes one prisma query
   per run.
+- `libprisma/src/prisma/rhi/gl/GLDriver.cpp` (`mapBuffer`, then `updateBuffer`), OpenGL on NVIDIA
+  580.196.11: a partial `updateBuffer` after a `mapBuffer` of the same buffer can be lost, with no
+  GL error. Always for `Static` and `Dynamic` buffers, for `Stream` when it was already written in
+  that frame. Mesa keeps the write. Irrlicht does not map buffers, so it does not meet this.
 
 ## Missing in zen_plataform
 

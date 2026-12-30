@@ -535,7 +535,7 @@ bool CPrismaDriver::updateStream(prisma::BufferHandle& buffer, u32& capacity, pr
 			return false;
 		}
 	}
-	Prisma->updateBuffer(buffer, 0, data, size);
+	Prisma->replaceBuffer(buffer, data, size);
 	StatBytes += size;
 	return true;
 }
@@ -2466,7 +2466,7 @@ bool CPrismaDriver::uploadBuffer(SPrismaHWBuffer* buffer, prisma::BufferHandle& 
 		capacity = handle.valid() ? size : 0;
 	}
 	else
-		Prisma->updateBuffer(handle, 0, data, size);
+		Prisma->replaceBuffer(handle, data, size);
 	StatBytes += size;
 	return handle.valid();
 }
